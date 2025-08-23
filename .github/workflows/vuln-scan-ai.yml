@@ -1,0 +1,162 @@
+name: Vulnerability Scanning with AI Analysis
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Space/comma/line-separated targets (example: "https://a.com http://b.com")'
+        required: false
+        default: ''
+      ai_model:
+        description: 'Ollama AI model to use (e.g., llama3.1:8b)'
+        required: false
+        default: 'llama3.1:8b'
+  push:
+    branches:
+      - main
+
+jobs:
+  vuln-scan:
+    runs-on: ubuntu-latest
+    env:
+      TARGETS: ${{ secrets.TARGETS }}
+      AI_MODEL: ${{ github.event.inputs.ai_model || 'llama3.1:8b' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Set TARGETS (input fallback to secret)
+        run: |
+          if [ -n "${{ github.event.inputs.targets }}" ]; then
+            echo "TARGETS=${{ github.event.inputs.targets }}" >> $GITHUB_ENV
+          else
+            if [ -n "${{ secrets.TARGETS }}" ]; then
+              echo "TARGETS=${{ secrets.TARGETS }}" >> $GITHUB_ENV
+            fi
+          fi
+
+      - name: Install required tools (install nikto via apt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nmap jq unzip curl git nikto
+
+          echo "Verify nikto is available:"
+          if command -v nikto >/dev/null 2>&1; then
+            echo "nikto found: $(nikto -Version 2>&1 | head -n1 || true)"
+          else
+            echo "ERROR: nikto not found in PATH"
+            exit 1
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install python-owasp-zap-v2.4 requests
+
+      - name: Download & start ZAP
+        run: |
+          curl -L "https://github.com/zaproxy/zaproxy/releases/download/w2025-08-18/ZAP_WEEKLY_D-2025-08-18.zip" -o zap.zip
+          unzip -q zap.zip -d zap
+          ZAP_DIR=$(find zap -type f -name "zap.sh" -exec dirname {} \;)
+          chmod +x "$ZAP_DIR/zap.sh"
+          echo "ZAP_DIR=$ZAP_DIR" >> $GITHUB_ENV
+          nohup "$ZAP_DIR/zap.sh" -daemon -host 127.0.0.1 -port 8080 -config api.disablekey=true > zap.out 2>&1 &
+          sleep 40
+
+      - name: Quick manual scans to validate tools (diagnostic on $TARGETS) — nikto JSON fallback
+        run: |
+          set -euo pipefail
+          echo "Targets (raw): '$TARGETS'"
+
+          if [ -z "${TARGETS:-}" ]; then
+            echo "No TARGETS defined; skipping diagnostics"
+            exit 0
+          fi
+
+          for t in $TARGETS; do
+            echo "=== DIAGNOSTIC FOR: $t ==="
+            name=$(echo "$t" | sed -E 's!https?://!!; s![/:]!-!g; s![^A-Za-z0-9._-]!!g')
+
+            if command -v nikto >/dev/null 2>&1; then
+              echo "Attempting nikto JSON for $t ..."
+              nikto -h "$t" -Format json -o "nikto_${name}.json" >/dev/null 2>&1 || true
+              if [ -s "nikto_${name}.json" ]; then
+                echo "nikto produced JSON output: nikto_${name}.json"
+                head -n 200 "nikto_${name}.json" || true
+              else
+                echo "nikto JSON not available or file empty; running fallback plain output..."
+                nikto -h "$t" -o "nikto_${name}.txt" || true
+                head -n 200 "nikto_${name}.txt" || true
+              fi
+            else
+              echo "nikto not available; skipping nikto diagnostic for $t"
+            fi
+
+            host="$t"
+            host="${host#*://}"
+            host="${host%%/*}"
+            host="${host##*@}"
+            if [[ "$host" =~ ^\[(.*)\](:.*)?$ ]]; then
+              host="${BASH_REMATCH[1]}"
+            fi
+            colon_count=$(echo "$host" | tr -cd ':' | wc -c)
+            if [ "$colon_count" -eq 1 ]; then
+              host="${host%%:*}"
+            fi
+            host="$(echo "$host" | xargs)"
+
+            if [ -n "$host" ]; then
+              echo "nmap host -> $host"
+              nmap -sT -Pn -sV --script vuln -oX "nmap_${name}.xml" "$host" || true
+              head -n 40 "nmap_${name}.xml" || true
+            else
+              echo "could not normalize $t to host for nmap; skipping nmap"
+            fi
+          done
+
+      - name: Run Python scanner script
+        env:
+          TARGETS: ${{ env.TARGETS }}
+        run: |
+          python vuln_scanning.py --output vulnerability_report.json
+
+      - name: Check and install Ollama if needed
+        run: |
+          if ! command -v ollama >/dev/null 2>&1; then
+            echo "Ollama not found. Installing..."
+            curl -fsSL https://ollama.ai/install.sh | sh
+          else
+            echo "Ollama already installed."
+          fi
+
+      - name: Pull AI Model (if not present)
+        run: |
+          ollama list | grep -q "^${AI_MODEL}" || ollama pull "$AI_MODEL"
+
+      - name: Run AI Analysis on vulnerability report and ZAP report (if exists)
+        env:
+          AI_MODEL: ${{ env.AI_MODEL }}
+        run: |
+          files_to_analyze="vulnerability_report.json"
+          if [ -f "zap/report.json" ]; then
+            files_to_analyze="$files_to_analyze zap/report.json"
+          fi
+          python ai_analyzer.py --input-report $files_to_analyze --output-report ai_enhanced_report.json --model "$AI_MODEL"
+
+      - name: Upload scan results & diagnostics & AI Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-scan-results
+          path: |
+            vulnerability_report.json
+            ai_enhanced_report.json
+            *.json
+            *.txt
+            *.xml
+            zap.out
+            ai_analyzer.log
