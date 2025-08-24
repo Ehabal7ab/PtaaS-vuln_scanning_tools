@@ -26,10 +26,11 @@ from urllib.parse import urlparse
 from typing import List, Optional, Dict, Any
 import shutil
 
+# Optional import of ZAP client; if missing, ZAP scans will be skipped.
 try:
-    from zapv2 import ZAPv2 
+    from zapv2 import ZAPv2  # type: ignore
 except Exception:
-    ZAPv2 = None  
+    ZAPv2 = None  # type: ignore
 
 LOG_FORMAT = '[%(asctime)s] %(levelname)s: %(message)s'
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
@@ -51,6 +52,7 @@ class AdvancedVulnerabilityScanner:
         self.zap = None
         if ZAPv2:
             try:
+                # Initialize ZAP client (will succeed even if ZAP daemon is not responding immediately)
                 self.zap = ZAPv2(proxies={'http': zap_proxy, 'https': zap_proxy})
                 logging.info("ZAP client initialized (will attempt scans if ZAP daemon is reachable).")
             except Exception as e:
@@ -381,8 +383,8 @@ class AdvancedVulnerabilityScanner:
                 logging.info(f"Active scan progress: {self.zap.ascan.status(ascan_id)}%")
                 time.sleep(15)
 
-            # get alerts as list of dicts
             alerts = self.zap.core.alerts(baseurl=target)
+            logging.info(f"ZAP alerts for {target}: {len(alerts)} found")
             vulns: List[Dict[str, Any]] = []
             for a in alerts:
                 vulns.append({
@@ -391,11 +393,22 @@ class AdvancedVulnerabilityScanner:
                     "severity": a.get("risk", "medium").lower(),
                     "details": json.dumps(a, ensure_ascii=False)
                 })
-            logging.info(f"ZAP found {len(vulns)} alerts for {target}")
+            if not vulns:
+                vulns.append({
+                    "tool": "zap",
+                    "vulnerability": "No ZAP alerts",
+                    "severity": "info",
+                    "details": json.dumps({"note": "ZAP did not find any alerts on this target."}, ensure_ascii=False)
+                })
             return vulns
         except Exception as e:
             logging.error(f"ZAP scan failed for {target}: {e}")
-            return []
+            return [{
+                "tool": "zap",
+                "vulnerability": "ZAP scan error",
+                "severity": "error",
+                "details": json.dumps({"error": str(e)}, ensure_ascii=False)
+            }]
 
     def scan_target(self, target: str, enable_nikto: bool = True, enable_nmap: bool = True, enable_zap: bool = True) -> List[Dict[str, Any]]:
         logging.info(f"Scanning target: {target}")
