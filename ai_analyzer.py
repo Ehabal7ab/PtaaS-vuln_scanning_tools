@@ -3,6 +3,15 @@ import json
 import requests
 import os
 from datetime import datetime
+import re
+
+def clean_ai_response(ai_response_text):
+    """
+    Remove Markdown code fences and trim whitespace from AI responses.
+    """
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", ai_response_text.strip(), flags=re.IGNORECASE | re.MULTILINE)
+    cleaned = cleaned.strip()
+    return cleaned
 
 def analyze_vulns(vulns, model, logf, ollama_url, headers):
     enhanced_vulns = []
@@ -23,7 +32,7 @@ For each finding, provide a structured JSON object with the following keys:
 - "ai_remediation_step": The most effective remediation or mitigation.
 
 **Important Rules:**
-- Respond ONLY with valid JSON.
+- Respond ONLY with valid JSON. Do NOT include markdown, code fences, or any extra text.
 - Output an array of objects if multiple vulnerabilities are present.
 - Do NOT include explanations or text outside the JSON.
 """
@@ -34,22 +43,28 @@ For each finding, provide a structured JSON object with the following keys:
         }
 
         try:
-            logf.write(f"[{datetime.now()}] Analyzing vulnerability: {vuln.get('name', 'Unknown')}...\n")
+            logf.write(f"[{datetime.now()}] Analyzing vulnerability: {vuln.get('name', vuln.get('vulnerability', 'Unknown'))}...\n")
             response = requests.post(ollama_url, json=data, headers=headers, timeout=120)
             response.raise_for_status()
             result = response.json()
-            ai_response_text = result['response'].strip()
+            ai_response_text = result.get('response', '').strip()
+
+
+            ai_response_text = clean_ai_response(ai_response_text)
 
             try:
                 ai_analysis = json.loads(ai_response_text)
+                if isinstance(ai_analysis, list):
+                    enhanced_vuln = {**vuln, "ai_analysis": ai_analysis}
+                else:
+                    enhanced_vuln = {**vuln, **ai_analysis}
             except json.JSONDecodeError:
-                logf.write(f"[{datetime.now()}] AI response was not valid JSON for vuln {vuln.get('name')}. Using raw response.\n")
-                ai_analysis = {"ai_raw_response": ai_response_text}
+                logf.write(f"[{datetime.now()}] AI response was not valid JSON for vuln {vuln.get('name', vuln.get('vulnerability', 'Unknown'))}. Saving raw response only.\n")
+                enhanced_vuln = {**vuln, "ai_raw_response": ai_response_text}
 
-            enhanced_vuln = {**vuln, **ai_analysis}
             enhanced_vulns.append(enhanced_vuln)
         except requests.exceptions.RequestException as e:
-            logf.write(f"[{datetime.now()}] Request to Ollama failed for vuln {vuln.get('name')}: {e}\n")
+            logf.write(f"[{datetime.now()}] Request to Ollama failed for vuln {vuln.get('name', vuln.get('vulnerability', 'Unknown'))}: {e}\n")
             enhanced_vulns.append(vuln)
     return enhanced_vulns
 
@@ -66,7 +81,6 @@ def main():
     enhanced_results = []
     with open('ai_analyzer.log', 'a', encoding='utf-8') as logf:
         for rep in args.input_report:
-            # قراءة التقرير
             try:
                 with open(rep, 'r') as f:
                     report_data = json.load(f)
@@ -77,7 +91,6 @@ def main():
                 logf.write(f"[{datetime.now()}] Error: Could not decode JSON from {rep}.\n")
                 continue
 
-            # تحديد مكان الثغرات (مرن لدعم تقارير مختلفة)
             vulns = []
             for key in ['vulnerabilities', 'findings', 'alerts']:
                 if key in report_data and isinstance(report_data[key], list):
@@ -96,12 +109,10 @@ def main():
                 'ai_model': args.model,
                 'source_file': rep
             }
-            # حفظ الثغرات المحللة
             key = next((k for k in ['vulnerabilities', 'findings', 'alerts'] if k in report_data), 'vulnerabilities')
             enhanced_result[key] = enhanced_vulns
             enhanced_results.append(enhanced_result)
 
-        # إذا كان هناك تقرير واحد فقط، احفظه كـ dict، إذا أكثر احفظهم كـ list
         if len(enhanced_results) == 1:
             final = enhanced_results[0]
         else:
