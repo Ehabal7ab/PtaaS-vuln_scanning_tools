@@ -67,6 +67,20 @@ jobs:
           echo "ZAP_DIR=$ZAP_DIR" >> $GITHUB_ENV
           nohup "$ZAP_DIR/zap.sh" -daemon -host 127.0.0.1 -port 8080 -config api.disablekey=true > zap.out 2>&1 &
           sleep 40
+          
+
+      - name: Export ZAP JSON Report (optional)
+        run: |
+          if [ -d "zap" ]; then
+            ZAP_REPORT="zap/report.json"
+            mkdir -p zap
+            curl --retry 10 --retry-delay 8 --fail "http://127.0.0.1:8080/JSON/core/view/alerts/?baseurl=" > "$ZAP_REPORT" || true
+            if [ -s "$ZAP_REPORT" ]; then
+              echo "ZAP JSON report saved at $ZAP_REPORT"
+            else
+              echo "No ZAP report produced."
+            fi
+          fi 
 
       - name: Quick manual scans to validate tools (diagnostic on $TARGETS) — nikto JSON fallback
         run: |

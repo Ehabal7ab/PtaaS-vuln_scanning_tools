@@ -6,7 +6,7 @@ Key features:
 - Default report filename: vulnerability_report.json (matches CI artifact upload)
 - Robust nikto handling with JSON attempt and plain-text fallback
 - Nmap XML parsing for vuln scripts
-- Optional ZAP scanning if zapv2 is installed and ZAP daemon is reachable
+- ZAP scanning with JSON findings if zapv2 is installed and ZAP daemon is reachable
 - Timeouts, concurrency, debug logging, and controlled exit codes for CI
 """
 
@@ -26,15 +26,13 @@ from urllib.parse import urlparse
 from typing import List, Optional, Dict, Any
 import shutil
 
-# Optional import of ZAP client; if missing, ZAP scans will be skipped.
 try:
-    from zapv2 import ZAPv2  # type: ignore
+    from zapv2 import ZAPv2 
 except Exception:
-    ZAPv2 = None  # type: ignore
+    ZAPv2 = None  
 
 LOG_FORMAT = '[%(asctime)s] %(levelname)s: %(message)s'
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
-
 
 class AdvancedVulnerabilityScanner:
     def __init__(
@@ -53,7 +51,6 @@ class AdvancedVulnerabilityScanner:
         self.zap = None
         if ZAPv2:
             try:
-                # Initialize ZAP client (will succeed even if ZAP daemon is not responding immediately)
                 self.zap = ZAPv2(proxies={'http': zap_proxy, 'https': zap_proxy})
                 logging.info("ZAP client initialized (will attempt scans if ZAP daemon is reachable).")
             except Exception as e:
@@ -84,10 +81,8 @@ class AdvancedVulnerabilityScanner:
 
     @staticmethod
     def is_tool_available(cmd: str) -> bool:
-        # Check if executable is available in PATH
         if shutil.which(cmd):
             return True
-        # Try a lightweight invocation to detect presence (some installations support --version)
         try:
             subprocess.run([cmd, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False, timeout=10)
             return True
@@ -127,10 +122,6 @@ class AdvancedVulnerabilityScanner:
             return None
 
     def run_nikto_scan(self, target: str) -> List[Dict[str, Any]]:
-        """
-        Run nikto with JSON attempt and fallback to plain output.
-        Returns a list of normalized finding dicts.
-        """
         if not self.is_tool_available(self.nikto_cmd):
             logging.warning(f"nikto not available ({self.nikto_cmd}), skipping nikto scan for {target}")
             return []
@@ -138,7 +129,6 @@ class AdvancedVulnerabilityScanner:
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
             out_file = tmp.name
 
-        # Attempt JSON output first
         cmd_json = [self.nikto_cmd, "-h", target, "-Format", "json", "-o", out_file]
         logging.info(f"Running nikto (json attempt) for target: {target}")
         try:
@@ -161,7 +151,6 @@ class AdvancedVulnerabilityScanner:
         stderr = (proc.stderr or "").lower()
         findings: List[Dict[str, Any]] = []
 
-        # Fallback if the nikto binary does not support JSON format
         if "invalid output format" in stderr or "unsupported output format" in stderr:
             logging.warning("nikto: JSON format not supported by this nikto binary; falling back to plain output.")
             try:
@@ -221,7 +210,6 @@ class AdvancedVulnerabilityScanner:
             logging.info(f"nikto fallback finished for {target}, produced {len(findings)} finding(s)")
             return findings
 
-        # Preferred: read JSON from output file if present
         try:
             if os.path.exists(out_file) and os.path.getsize(out_file) > 0:
                 with open(out_file, "r", encoding="utf-8", errors="ignore") as f:
@@ -393,10 +381,12 @@ class AdvancedVulnerabilityScanner:
                 logging.info(f"Active scan progress: {self.zap.ascan.status(ascan_id)}%")
                 time.sleep(15)
 
+            # get alerts as list of dicts
             alerts = self.zap.core.alerts(baseurl=target)
             vulns: List[Dict[str, Any]] = []
             for a in alerts:
                 vulns.append({
+                    "tool": "zap",
                     "vulnerability": a.get("name", "unknown"),
                     "severity": a.get("risk", "medium").lower(),
                     "details": json.dumps(a, ensure_ascii=False)
@@ -415,7 +405,7 @@ class AdvancedVulnerabilityScanner:
         if enable_nmap:
             results += [{"tool": "nmap", **v} for v in self.run_nmap_scan(target)]
         if enable_zap:
-            results += [{"tool": "zap", **v} for v in self.run_zap_scan(target)]
+            results += self.run_zap_scan(target)
         return results
 
     def scan_all(self, targets: List[str], enable_nikto: bool = True, enable_nmap: bool = True, enable_zap: bool = True) -> List[Dict[str, Any]]:
@@ -439,7 +429,6 @@ class AdvancedVulnerabilityScanner:
             json.dump(report, f, indent=2, ensure_ascii=False)
         logging.info(f"Report generated: {filename}")
 
-
 def _print_summary(results: List[Dict[str, Any]]) -> None:
     total = len(results)
     by_tool: Dict[str, int] = {}
@@ -455,7 +444,6 @@ def _print_summary(results: List[Dict[str, Any]]) -> None:
         logging.info(f" - {t}: {c}")
     for s, c in by_severity.items():
         logging.info(f" - severity {s}: {c}")
-
 
 def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="Advanced vulnerability scanner (nikto, nmap, ZAP)")
@@ -504,7 +492,6 @@ def main(argv: Optional[List[str]] = None) -> None:
     except Exception as e:
         logging.exception(f"Unhandled exception during scan: {e}")
         sys.exit(2)
-
 
 if __name__ == "__main__":
     main()

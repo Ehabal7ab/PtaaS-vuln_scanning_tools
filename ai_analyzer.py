@@ -49,7 +49,6 @@ For each finding, provide a structured JSON object with the following keys:
             result = response.json()
             ai_response_text = result.get('response', '').strip()
 
-
             ai_response_text = clean_ai_response(ai_response_text)
 
             try:
