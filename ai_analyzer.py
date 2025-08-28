@@ -4,6 +4,8 @@ import requests
 import os
 from datetime import datetime
 import re
+import logging
+import fpdf
 
 def clean_ai_response(ai_response_text):
     """
@@ -15,7 +17,10 @@ def clean_ai_response(ai_response_text):
 
 def analyze_vulns(vulns, model, logf, ollama_url, headers):
     enhanced_vulns = []
-    for vuln in vulns:
+    # Filter out info severity vulnerabilities
+    filtered_vulns = [v for v in vulns if v.get('severity', '').lower() != 'info']
+    
+    for vuln in filtered_vulns:
         prompt = f"""
 You are a professional penetration tester. Analyze the following vulnerability scan results.
 
@@ -67,11 +72,202 @@ For each finding, provide a structured JSON object with the following keys:
             enhanced_vulns.append(vuln)
     return enhanced_vulns
 
+def generate_pdf_report(report_data, output_file):
+    """
+    Generate a professional-looking PDF report from vulnerability data
+    """
+    pdf = fpdf.FPDF(orientation='P', unit='mm', format='A4')
+    pdf.add_page()
+    
+    # Add title
+    pdf.set_font('Arial', 'B', 16)
+    pdf.cell(0, 10, 'Vulnerability Assessment Report', 0, 1, 'C')
+    pdf.ln(5)
+    
+    # Add report generation date
+    pdf.set_font('Arial', '', 10)
+    pdf.cell(0, 5, f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 0, 1, 'R')
+    pdf.ln(5)
+    
+    # Add summary section
+    pdf.set_font('Arial', 'B', 14)
+    pdf.cell(0, 10, 'Executive Summary', 0, 1)
+    
+    pdf.set_font('Arial', '', 10)
+    total_vulns = len(report_data.get("vulnerabilities", []))
+    pdf.multi_cell(0, 5, f"Total vulnerabilities detected: {total_vulns}")
+    
+    # Add severity statistics
+    summary = report_data.get("vulnerability_summary", {}).get("by_severity", {})
+    pdf.ln(3)
+    pdf.set_font('Arial', 'B', 10)
+    pdf.cell(0, 5, "Vulnerability Severity Breakdown:", 0, 1)
+    
+    # Draw severity bars with colors
+    severities = [
+        ("critical", (255, 0, 0)),  # Red
+        ("high", (255, 102, 0)),    # Orange
+        ("medium", (255, 204, 0)),  # Yellow
+        ("low", (0, 204, 0))        # Green
+    ]
+    
+    for severity, color in severities:
+        count = summary.get(severity, 0)
+        if count > 0:
+            pdf.set_font('Arial', 'B', 10)
+            pdf.set_text_color(*color)
+            pdf.cell(20, 6, severity.upper(), 0, 0)
+            pdf.set_text_color(0, 0, 0)
+            pdf.set_font('Arial', '', 10)
+            pdf.cell(0, 6, f": {count}", 0, 1)
+    
+    # Reset text color
+    pdf.set_text_color(0, 0, 0)
+    pdf.ln(5)
+    
+    # Add tool statistics
+    tool_summary = report_data.get("vulnerability_summary", {}).get("by_tool", {})
+    pdf.set_font('Arial', 'B', 10)
+    pdf.cell(0, 5, "Vulnerabilities by Tool:", 0, 1)
+    
+    pdf.set_font('Arial', '', 10)
+    for tool, count in tool_summary.items():
+        pdf.cell(0, 5, f"- {tool}: {count}", 0, 1)
+    
+    pdf.ln(10)
+    
+    # Detailed vulnerability list
+    pdf.set_font('Arial', 'B', 14)
+    pdf.cell(0, 10, 'Detailed Findings', 0, 1)
+    
+    for i, vuln in enumerate(report_data.get("vulnerabilities", []), 1):
+        if vuln.get('severity', '').lower() == 'info':
+            continue  # Skip info severity vulnerabilities
+            
+        severity = vuln.get('severity', 'Unknown').upper()
+        name = vuln.get('vulnerability', 'Unknown Vulnerability')
+        tool = vuln.get('tool', 'Unknown Tool')
+        
+        # Set color based on severity
+        if severity.lower() == 'critical':
+            pdf.set_fill_color(255, 0, 0)
+        elif severity.lower() == 'high':
+            pdf.set_fill_color(255, 102, 0)
+        elif severity.lower() == 'medium':
+            pdf.set_fill_color(255, 204, 0)
+        elif severity.lower() == 'low':
+            pdf.set_fill_color(0, 204, 0)
+        else:
+            pdf.set_fill_color(200, 200, 200)
+        
+        # Vulnerability header
+        pdf.set_font('Arial', 'B', 12)
+        pdf.cell(0, 8, f"{i}. {name}", 0, 1, 'L', 0)
+        
+        # Severity and tool info
+        pdf.set_font('Arial', 'B', 10)
+        pdf.cell(20, 6, 'Severity:', 0, 0)
+        pdf.set_font('Arial', '', 10)
+        pdf.cell(30, 6, severity, 0, 0, 'L', 1)
+        pdf.set_font('Arial', 'B', 10)
+        pdf.cell(15, 6, 'Tool:', 0, 0)
+        pdf.set_font('Arial', '', 10)
+        pdf.cell(0, 6, tool, 0, 1)
+        
+        # AI Analysis if available
+        if 'ai_analysis' in vuln or 'ai_risk_assessment' in vuln:
+            pdf.ln(2)
+            pdf.set_font('Arial', 'B', 10)
+            pdf.cell(0, 5, 'AI Analysis:', 0, 1)
+            
+            ai_data = None
+            if 'ai_analysis' in vuln and isinstance(vuln['ai_analysis'], list) and len(vuln['ai_analysis']) > 0:
+                ai_data = vuln['ai_analysis'][0]
+            elif 'ai_risk_assessment' in vuln:
+                ai_data = vuln
+                
+            if ai_data:
+                fields = [
+                    ('AI Risk Assessment', 'ai_risk_assessment'),
+                    ('Exploitability', 'ai_exploitability'),
+                    ('Attack Scenario', 'ai_attack_scenario'),
+                    ('Impact', 'ai_impact'),
+                    ('Remediation', 'ai_remediation_step')
+                ]
+                
+                for label, key in fields:
+                    if key in ai_data:
+                        value = str(ai_data[key])
+                        pdf.set_font('Arial', 'B', 9)
+                        pdf.cell(30, 5, f"{label}:", 0, 0)
+                        pdf.set_font('Arial', '', 9)
+                        
+                        # Handle multi-line text
+                        if len(value) > 70:
+                            pdf.ln()
+                            pdf.cell(5, 5, '', 0, 0)  # indent
+                            pdf.multi_cell(0, 5, value)
+                        else:
+                            pdf.multi_cell(0, 5, value)
+        
+        # Details section if needed
+        if 'details' in vuln:
+            try:
+                details = vuln['details']
+                if isinstance(details, str):
+                    details_obj = json.loads(details)
+                    if isinstance(details_obj, dict) and 'description' in details_obj:
+                        pdf.ln(1)
+                        pdf.set_font('Arial', 'B', 9)
+                        pdf.cell(0, 5, 'Description:', 0, 1)
+                        pdf.set_font('Arial', '', 9)
+                        pdf.multi_cell(0, 5, str(details_obj['description']))
+            except (json.JSONDecodeError, TypeError):
+                pass
+        
+        # Add separation between vulnerabilities
+        pdf.ln(5)
+        pdf.cell(0, 0, '', 1, 1)
+        pdf.ln(5)
+        
+        # Check if we need a new page (if we're close to the bottom)
+        if pdf.get_y() > 250:
+            pdf.add_page()
+    
+    # Add recommendations section
+    pdf.add_page()
+    pdf.set_font('Arial', 'B', 14)
+    pdf.cell(0, 10, 'Recommendations', 0, 1)
+    
+    # Generate generic recommendations based on findings
+    pdf.set_font('Arial', '', 10)
+    pdf.multi_cell(0, 5, "Based on the scan results, we recommend implementing the following security measures:")
+    pdf.ln(3)
+    
+    recommendations = [
+        "Apply all security patches and updates to address known vulnerabilities.",
+        "Implement proper input validation to prevent injection attacks.",
+        "Review and secure authentication mechanisms and session management.",
+        "Ensure proper access controls are in place for all sensitive resources.",
+        "Enable HTTPS across all web applications and implement proper TLS configuration.",
+        "Disable unnecessary services and ports to minimize attack surface.",
+        "Regularly back up critical data and test restoration procedures."
+    ]
+    
+    for rec in recommendations:
+        pdf.cell(5, 5, '•', 0, 0)
+        pdf.multi_cell(0, 5, rec)
+    
+    # Save the PDF
+    pdf.output(output_file)
+    return output_file
+
 def main():
     parser = argparse.ArgumentParser(description='Analyze vulnerability report(s) with AI using Ollama.')
     parser.add_argument('--input-report', nargs='+', required=True, help='Path(s) to the JSON vulnerability/ZAP reports.')
     parser.add_argument('--output-report', required=True, help='Path to save the AI-enhanced JSON report.')
     parser.add_argument('--model', required=False, default=os.environ.get('AI_MODEL', 'llama3.1:8b'), help='Ollama model name')
+    parser.add_argument('--pdf-output', required=False, help='Path to save the PDF report (default: report.pdf)')
     args = parser.parse_args()
 
     ollama_url = "http://localhost:11434/api/generate"
@@ -121,6 +317,11 @@ def main():
             json.dump(final, outf, indent=4, ensure_ascii=False)
 
         logf.write(f"[{datetime.now()}] AI analysis complete. Enhanced report saved to {args.output_report}\n")
+        
+        # Generate PDF report
+        pdf_output = args.pdf_output or "vulnerability_report.pdf"
+        generate_pdf_report(final, pdf_output)
+        logf.write(f"[{datetime.now()}] PDF report generated: {pdf_output}\n")
 
 if __name__ == '__main__':
     main()

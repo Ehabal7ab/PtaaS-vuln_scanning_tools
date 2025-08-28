@@ -1,15 +1,3 @@
-#!/usr/bin/env python3
-"""
-vulnerability scanner (nikto + nmap + ZAP) - compatible with GitHub Actions workflow.
-
-Key features:
-- Default report filename: vulnerability_report.json (matches CI artifact upload)
-- Robust nikto handling with JSON attempt and plain-text fallback
-- Nmap XML parsing for vuln scripts
-- ZAP scanning with JSON findings if zapv2 is installed and ZAP daemon is reachable
-- Timeouts, concurrency, debug logging, and controlled exit codes for CI
-"""
-
 import argparse
 import json
 import subprocess
@@ -26,11 +14,10 @@ from urllib.parse import urlparse
 from typing import List, Optional, Dict, Any
 import shutil
 
-# Optional import of ZAP client; if missing, ZAP scans will be skipped.
 try:
-    from zapv2 import ZAPv2  # type: ignore
+    from zapv2 import ZAPv2
 except Exception:
-    ZAPv2 = None  # type: ignore
+    ZAPv2 = None
 
 LOG_FORMAT = '[%(asctime)s] %(levelname)s: %(message)s'
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
@@ -52,7 +39,6 @@ class AdvancedVulnerabilityScanner:
         self.zap = None
         if ZAPv2:
             try:
-                # Initialize ZAP client (will succeed even if ZAP daemon is not responding immediately)
                 self.zap = ZAPv2(proxies={'http': zap_proxy, 'https': zap_proxy})
                 logging.info("ZAP client initialized (will attempt scans if ZAP daemon is reachable).")
             except Exception as e:
@@ -94,13 +80,25 @@ class AdvancedVulnerabilityScanner:
     @staticmethod
     def get_severity(output: Optional[str]) -> str:
         text = (output or "").lower()
-        if "critical" in text:
+        if "critical" in text or "exploit" in text or "sql injection" in text:
             return "critical"
-        if "high" in text:
+        if "high" in text or "authentication" in text or "admin" in text or "backdoor" in text:
             return "high"
-        if "medium" in text:
+        if "medium" in text or "info disclosure" in text or "directory" in text or "file" in text:
+            return "medium"
+        if "low" in text or "banner" in text or "version" in text:
+            return "low"
+        # Default severity based on OSVDB ID or vulnerability type
+        if re.search(r'osvdb[:\-\s]*\d+', text) or "vulnerability" in text:
             return "medium"
         return "low"
+
+    @staticmethod
+    def ensure_url_scheme(url: str) -> str:
+        url = url.strip()
+        if not url.lower().startswith(("http://", "https://")):
+            return "https://" + url
+        return url
 
     def _normalize_target_for_nmap(self, target: str) -> Optional[str]:
         if not target:
@@ -123,18 +121,163 @@ class AdvancedVulnerabilityScanner:
             logging.debug(f"normalize target failed for {target}: {e}")
             return None
 
+    def parse_nikto_txt_to_json(self, content: str, target: str) -> List[Dict[str, Any]]:
+        """Convert Nikto text output to structured JSON format"""
+        findings = []
+        lines = content.split('\n')
+        
+        current_finding = {}
+        in_finding = False
+        
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+                
+            # Skip headers and informational lines
+            if line.startswith('-----------') or line.startswith('+ Target') or line.startswith('+ Start Time'):
+                continue
+                
+            # Skip server info line
+            if line.startswith('+ Server:'):
+                server_info = line.replace('+ Server: ', '')
+                findings.append({
+                    "vulnerability": "server-banner",
+                    "severity": "info",
+                    "details": json.dumps({
+                        "type": "server_information",
+                        "server": server_info,
+                        "target": target
+                    }, ensure_ascii=False)
+                })
+                continue
+                
+            # Main vulnerability findings start with '+'
+            if line.startswith('+ '):
+                if current_finding:
+                    findings.append(current_finding)
+                    
+                vulnerability_text = line[2:]  # Remove '+ '
+                
+                # Extract OSVDB reference if present
+                osvdb_match = re.search(r'OSVDB[:\-\s]*(\d+)', vulnerability_text, re.IGNORECASE)
+                osvdb_id = osvdb_match.group(1) if osvdb_match else None
+                
+                # Extract URL/path if present
+                url_match = re.search(r'(https?://[^\s]+|/[^\s]*)', vulnerability_text)
+                url_path = url_match.group(1) if url_match else None
+                
+                # Determine vulnerability type and severity
+                vuln_type = self._classify_nikto_finding(vulnerability_text)
+                severity = self.get_severity(vulnerability_text)
+                
+                current_finding = {
+                    "vulnerability": vuln_type,
+                    "severity": severity,
+                    "details": json.dumps({
+                        "description": vulnerability_text,
+                        "target": target,
+                        "osvdb_id": osvdb_id,
+                        "url_path": url_path,
+                        "raw_line": line
+                    }, ensure_ascii=False)
+                }
+                in_finding = True
+                
+            # Additional details for current finding
+            elif in_finding and line and not line.startswith('+'):
+                if current_finding:
+                    details = json.loads(current_finding["details"])
+                    if "additional_info" not in details:
+                        details["additional_info"] = []
+                    details["additional_info"].append(line)
+                    current_finding["details"] = json.dumps(details, ensure_ascii=False)
+        
+        # Add the last finding
+        if current_finding:
+            findings.append(current_finding)
+            
+        # If no findings, create a summary entry
+        if not findings:
+            findings.append({
+                "vulnerability": "nikto-scan-completed",
+                "severity": "info",
+                "details": json.dumps({
+                    "message": "Nikto scan completed with no vulnerabilities found",
+                    "target": target,
+                    "raw_output": content[:1000]  # First 1000 chars for debugging
+                }, ensure_ascii=False)
+            })
+            
+        # Filter out 'info' severity findings
+        findings = [f for f in findings if f.get('severity', '').lower() != 'info']
+            
+        return findings
+
+    def _classify_nikto_finding(self, text: str) -> str:
+        """Classify Nikto finding based on content"""
+        text_lower = text.lower()
+        
+        # High priority vulnerabilities
+        if any(keyword in text_lower for keyword in ['sql injection', 'xss', 'script injection']):
+            return "injection-vulnerability"
+        elif any(keyword in text_lower for keyword in ['admin', 'administrator', 'management']):
+            return "admin-interface-exposed"
+        elif any(keyword in text_lower for keyword in ['backup', 'config', 'configuration']):
+            return "sensitive-file-exposure"
+        elif any(keyword in text_lower for keyword in ['directory listing', 'directory browsing']):
+            return "directory-listing"
+        elif any(keyword in text_lower for keyword in ['authentication', 'login', 'password']):
+            return "authentication-issue"
+        elif any(keyword in text_lower for keyword in ['version', 'server', 'banner']):
+            return "information-disclosure"
+        elif any(keyword in text_lower for keyword in ['cgi', 'script', 'php']):
+            return "script-vulnerability"
+        elif any(keyword in text_lower for keyword in ['ssl', 'tls', 'certificate']):
+            return "ssl-tls-issue"
+        else:
+            return "generic-vulnerability"
+
     def run_nikto_scan(self, target: str) -> List[Dict[str, Any]]:
+        target = self.ensure_url_scheme(target)
         if not self.is_tool_available(self.nikto_cmd):
             logging.warning(f"nikto not available ({self.nikto_cmd}), skipping nikto scan for {target}")
             return []
 
-        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
             out_file = tmp.name
 
+        # Try JSON format first
         cmd_json = [self.nikto_cmd, "-h", target, "-Format", "json", "-o", out_file]
-        logging.info(f"Running nikto (json attempt) for target: {target}")
+        logging.info(f"Running nikto (attempting JSON format) for target: {target}")
+        
+        json_success = False
         try:
             proc = subprocess.run(cmd_json, capture_output=True, text=True, timeout=self.nikto_timeout)
+            stderr = (proc.stderr or "").lower()
+            
+            if not ("invalid output format" in stderr or "unsupported output format" in stderr):
+                # Check if JSON output was successful
+                if os.path.exists(out_file) and os.path.getsize(out_file) > 0:
+                    try:
+                        with open(out_file, "r", encoding="utf-8", errors="ignore") as f:
+                            content = f.read()
+                        parsed = self.safe_json_parse(content)
+                        if parsed:
+                            json_success = True
+                            findings = self._process_nikto_json(parsed, target)
+                            # Filter out info severity findings
+                            findings = [f for f in findings if f.get('severity', '').lower() != 'info']
+                            if findings:
+                                logging.info(f"nikto JSON format successful, found {len(findings)} items for {target}")
+                                try:
+                                    os.remove(out_file)
+                                except Exception:
+                                    pass
+                                return findings
+                    except Exception as e:
+                        logging.debug(f"Failed to parse JSON output: {e}")
+                        
         except subprocess.TimeoutExpired:
             logging.error(f"Nikto scan timed out for {target}")
             try:
@@ -150,170 +293,154 @@ class AdvancedVulnerabilityScanner:
                 pass
             return []
 
-        stderr = (proc.stderr or "").lower()
-        findings: List[Dict[str, Any]] = []
-
-        if "invalid output format" in stderr or "unsupported output format" in stderr:
-            logging.warning("nikto: JSON format not supported by this nikto binary; falling back to plain output.")
+        # If JSON failed, fall back to text format
+        if not json_success:
             try:
-                if os.path.exists(out_file):
-                    os.remove(out_file)
+                os.remove(out_file)
             except Exception:
                 pass
-
-            cmd_plain = [self.nikto_cmd, "-h", target, "-o", out_file]
+                
+            logging.info(f"JSON format not supported, using text format for {target}")
+            cmd_txt = [self.nikto_cmd, "-h", target, "-o", out_file]
+            
             try:
-                proc2 = subprocess.run(cmd_plain, capture_output=True, text=True, timeout=self.nikto_timeout)
-            except subprocess.TimeoutExpired:
-                logging.error(f"Nikto (fallback) timed out for {target}")
-                try:
-                    if os.path.exists(out_file):
+                proc = subprocess.run(cmd_txt, capture_output=True, text=True, timeout=self.nikto_timeout)
+                
+                content = ""
+                if os.path.exists(out_file) and os.path.getsize(out_file) > 0:
+                    try:
+                        with open(out_file, "r", encoding="utf-8", errors="ignore") as f:
+                            content = f.read()
+                    except Exception:
+                        content = ""
+                        
+                # If file is empty, try stdout
+                if not content:
+                    content = proc.stdout or ""
+                    
+                if content:
+                    findings = self.parse_nikto_txt_to_json(content, target)
+                    # Filter out info severity findings
+                    findings = [f for f in findings if f.get('severity', '').lower() != 'info']
+                    logging.info(f"nikto text format processed, found {len(findings)} items for {target}")
+                    try:
                         os.remove(out_file)
+                    except Exception:
+                        pass
+                    return findings
+                else:
+                    # No output at all - don't include info level vulnerabilities
+                    try:
+                        os.remove(out_file)
+                    except Exception:
+                        pass
+                    return []
+                    
+            except subprocess.TimeoutExpired:
+                logging.error(f"Nikto text format scan timed out for {target}")
+                try:
+                    os.remove(out_file)
                 except Exception:
                     pass
                 return []
             except Exception as e:
-                logging.error(f"Nikto (fallback) execution failed for {target}: {e}")
+                logging.error(f"Nikto text format execution failed for {target}: {e}")
                 try:
-                    if os.path.exists(out_file):
-                        os.remove(out_file)
+                    os.remove(out_file)
                 except Exception:
                     pass
                 return []
 
-            content = ""
-            if os.path.exists(out_file) and os.path.getsize(out_file) > 0:
-                try:
-                    with open(out_file, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                except Exception:
-                    content = ""
-            if not content:
-                content = proc2.stdout or proc2.stderr or ""
-
-            if content:
-                findings.append({
-                    "vulnerability": "nikto-raw-output",
-                    "severity": "low",
-                    "details": json.dumps({"raw": content[:10000]}, ensure_ascii=False)
-                })
-            else:
-                findings.append({
-                    "vulnerability": "nikto-no-output",
-                    "severity": "low",
-                    "details": json.dumps({"note": "nikto produced no output on fallback"}, ensure_ascii=False)
-                })
-            try:
-                if os.path.exists(out_file):
-                    os.remove(out_file)
-            except Exception:
-                pass
-
-            logging.info(f"nikto fallback finished for {target}, produced {len(findings)} finding(s)")
-            return findings
-
+        # This shouldn't be reached, but just in case
         try:
-            if os.path.exists(out_file) and os.path.getsize(out_file) > 0:
-                with open(out_file, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-                parsed = self.safe_json_parse(content)
-                if parsed:
-                    entries = []
-                    if isinstance(parsed, dict):
-                        for key in ("vulnerabilities", "items", "results", "scans", "issues", "plugins"):
-                            v = parsed.get(key)
-                            if isinstance(v, list):
-                                entries = v
-                                break
-                        if not entries:
-                            for v in parsed.values():
-                                if isinstance(v, list):
-                                    entries = v
-                                    break
-                    elif isinstance(parsed, list):
-                        entries = parsed
+            os.remove(out_file)
+        except Exception:
+            pass
+        return []
 
-                    if entries:
-                        for it in entries:
-                            if isinstance(it, dict):
-                                title = it.get("message") or it.get("name") or it.get("id") or it.get("plugin") or it.get("title") or "nikto-finding"
-                                severity = it.get("severity") or it.get("risk") or it.get("level") or "low"
-                                findings.append({
-                                    "vulnerability": title,
-                                    "severity": self.get_severity(str(severity)),
-                                    "details": json.dumps(it, ensure_ascii=False)
-                                })
-                    else:
+    def _process_nikto_json(self, parsed: Any, target: str) -> List[Dict[str, Any]]:
+        """Process JSON output from nikto"""
+        findings = []
+        
+        if isinstance(parsed, dict):
+            # Look for vulnerabilities in various possible keys
+            entries = []
+            for key in ("vulnerabilities", "items", "results", "scans", "issues", "plugins", "checks"):
+                v = parsed.get(key)
+                if isinstance(v, list):
+                    entries = v
+                    break
+            
+            if not entries:
+                # If no array found, look for any array values
+                for v in parsed.values():
+                    if isinstance(v, list):
+                        entries = v
+                        break
+                        
+            if entries:
+                for item in entries:
+                    if isinstance(item, dict):
+                        title = (item.get("message") or 
+                               item.get("name") or 
+                               item.get("id") or 
+                               item.get("plugin") or 
+                               item.get("title") or 
+                               "nikto-finding")
+                        
+                        severity = (item.get("severity") or 
+                                  item.get("risk") or 
+                                  item.get("level") or 
+                                  "low")
+                        
+                        # Skip info severity
+                        if str(severity).lower() == "info":
+                            continue
+                            
                         findings.append({
-                            "vulnerability": "nikto-scan",
-                            "severity": "medium",
-                            "details": json.dumps(parsed, ensure_ascii=False)
-                        })
-                else:
-                    out_lines = (proc.stdout or "").splitlines()
-                    if out_lines:
-                        for ln in out_lines:
-                            ln = ln.strip()
-                            if not ln:
-                                continue
-                            findings.append({
-                                "vulnerability": "nikto-output-line",
-                                "severity": self.get_severity(ln),
-                                "details": json.dumps({"line": ln}, ensure_ascii=False)
-                            })
-                    elif proc.stderr:
-                        findings.append({
-                            "vulnerability": "nikto-error",
-                            "severity": "low",
-                            "details": json.dumps({"stderr": proc.stderr}, ensure_ascii=False)
+                            "vulnerability": self._classify_nikto_finding(str(title)),
+                            "severity": self.get_severity(str(severity)),
+                            "details": json.dumps({
+                                "target": target,
+                                "raw_data": item
+                            }, ensure_ascii=False)
                         })
             else:
-                parsed_stdout = self.safe_json_parse(proc.stdout or "")
-                if parsed_stdout:
-                    if isinstance(parsed_stdout, list):
-                        for it in parsed_stdout:
-                            findings.append({
-                                "vulnerability": it.get("message") if isinstance(it, dict) else "nikto-finding",
-                                "severity": self.get_severity(str(it.get("severity") if isinstance(it, dict) else "")),
-                                "details": json.dumps(it, ensure_ascii=False) if isinstance(it, dict) else json.dumps({"line": str(it)}, ensure_ascii=False)
-                            })
-                    else:
-                        findings.append({
-                            "vulnerability": "nikto-scan",
-                            "severity": "medium",
-                            "details": json.dumps(parsed_stdout, ensure_ascii=False)
-                        })
-                else:
-                    out_lines = (proc.stdout or "").splitlines()
-                    if out_lines:
-                        for ln in out_lines:
-                            ln = ln.strip()
-                            if not ln:
-                                continue
-                            findings.append({
-                                "vulnerability": "nikto-output-line",
-                                "severity": self.get_severity(ln),
-                                "details": json.dumps({"line": ln}, ensure_ascii=False)
-                            })
-                    elif proc.stderr:
-                        findings.append({
-                            "vulnerability": "nikto-error",
-                            "severity": "low",
-                            "details": json.dumps({"stderr": proc.stderr}, ensure_ascii=False)
-                        })
-        except Exception as e:
-            logging.error(f"Failed to parse nikto output for {target}: {e}")
-        finally:
-            try:
-                if os.path.exists(out_file):
-                    os.remove(out_file)
-            except Exception:
-                pass
-
-        if proc.stderr:
-            logging.debug(f"nikto stderr for {target}: {proc.stderr[:1000]}")
-
-        logging.info(f"nikto found {len(findings)} items for {target}")
+                # Single result object
+                findings.append({
+                    "vulnerability": "nikto-scan-result",
+                    "severity": "medium",
+                    "details": json.dumps({
+                        "target": target,
+                        "raw_data": parsed
+                    }, ensure_ascii=False)
+                })
+                
+        elif isinstance(parsed, list):
+            # Direct array of findings
+            for item in parsed:
+                if isinstance(item, dict):
+                    title = (item.get("message") or 
+                           item.get("name") or 
+                           "nikto-finding")
+                    
+                    severity = (item.get("severity") or 
+                              item.get("risk") or 
+                              "medium")
+                    
+                    # Skip info severity
+                    if str(severity).lower() == "info":
+                        continue
+                        
+                    findings.append({
+                        "vulnerability": self._classify_nikto_finding(str(title)),
+                        "severity": self.get_severity(str(severity)),
+                        "details": json.dumps({
+                            "target": target,
+                            "raw_data": item
+                        }, ensure_ascii=False)
+                    })
+                    
         return findings
 
     def run_nmap_scan(self, target: str) -> List[Dict[str, Any]]:
@@ -342,13 +469,21 @@ class AdvancedVulnerabilityScanner:
                     port_id = port.get("portid")
                     service = port.find("service")
                     for script in port.findall("script"):
+                        # Determine severity based on script output
+                        severity = self.get_severity(script.get("output", ""))
+                        
+                        # Skip info severity
+                        if severity.lower() == "info":
+                            continue
+                            
                         vulns.append({
                             "vulnerability": script.get("id", "unknown"),
-                            "severity": self.get_severity(script.get("output", "")),
+                            "severity": severity,
                             "details": json.dumps({
                                 "port": port_id,
                                 "service": service.get("name") if service is not None else None,
-                                "output": script.get("output")
+                                "output": script.get("output"),
+                                "target": target
                             }, ensure_ascii=False)
                         })
             logging.info(f"nmap found {len(vulns)} items for {target}")
@@ -367,6 +502,7 @@ class AdvancedVulnerabilityScanner:
             logging.warning("ZAP client not available or not initialized; skipping ZAP scan")
             return []
         try:
+            target = self.ensure_url_scheme(target)
             logging.info(f"Starting ZAP scan for: {target}")
             self.zap.urlopen(target)
             time.sleep(3)
@@ -387,27 +523,28 @@ class AdvancedVulnerabilityScanner:
             logging.info(f"ZAP alerts for {target}: {len(alerts)} found")
             vulns: List[Dict[str, Any]] = []
             for a in alerts:
+                # Skip info severity
+                if str(a.get("risk", "")).lower() == "info":
+                    continue
+                    
                 vulns.append({
                     "tool": "zap",
                     "vulnerability": a.get("name", "unknown"),
                     "severity": a.get("risk", "medium").lower(),
                     "details": json.dumps(a, ensure_ascii=False)
                 })
-            if not vulns:
-                vulns.append({
-                    "tool": "zap",
-                    "vulnerability": "No ZAP alerts",
-                    "severity": "info",
-                    "details": json.dumps({"note": "ZAP did not find any alerts on this target."}, ensure_ascii=False)
-                })
+            
             return vulns
         except Exception as e:
-            logging.error(f"ZAP scan failed for {target}: {e}")
+            error_message = str(e)
+            logging.error(f"ZAP scan failed for {target}: {error_message}")
+            if "No scheme supplied" in error_message or "Invalid URL" in error_message:
+                return []
             return [{
                 "tool": "zap",
                 "vulnerability": "ZAP scan error",
                 "severity": "error",
-                "details": json.dumps({"error": str(e)}, ensure_ascii=False)
+                "details": json.dumps({"error": error_message}, ensure_ascii=False)
             }]
 
     def scan_target(self, target: str, enable_nikto: bool = True, enable_nmap: bool = True, enable_zap: bool = True) -> List[Dict[str, Any]]:
@@ -418,7 +555,14 @@ class AdvancedVulnerabilityScanner:
         if enable_nmap:
             results += [{"tool": "nmap", **v} for v in self.run_nmap_scan(target)]
         if enable_zap:
-            results += self.run_zap_scan(target)
+            zap_results = self.run_zap_scan(target)
+            zap_results = [r for r in zap_results if not (
+                r.get("vulnerability", "").lower() == "zap scan error" and
+                "scheme" in r.get("details", "") and "no scheme supplied" in r.get("details", "").lower()
+            )]
+            results += zap_results
+        # Final filter to ensure no 'info' severity vulnerabilities
+        results = [r for r in results if r.get('severity', '').lower() != 'info']
         return results
 
     def scan_all(self, targets: List[str], enable_nikto: bool = True, enable_nmap: bool = True, enable_zap: bool = True) -> List[Dict[str, Any]]:
@@ -434,19 +578,47 @@ class AdvancedVulnerabilityScanner:
 
     @staticmethod
     def generate_report(results: List[Dict[str, Any]], filename: str = "vulnerability_report.json") -> None:
+        # Filter out info severity vulnerabilities
+        filtered_results = [r for r in results if r.get('severity', '').lower() != 'info']
+        
         report = {
             "generated_at": datetime.now().isoformat(),
-            "vulnerabilities": results
+            "total_vulnerabilities": len(filtered_results),
+            "vulnerability_summary": {},
+            "vulnerabilities": filtered_results
         }
+        
+        # Create summary statistics
+        by_tool = {}
+        by_severity = {}
+        by_type = {}
+        
+        for vuln in filtered_results:
+            tool = vuln.get("tool", "unknown")
+            severity = vuln.get("severity", "unknown")
+            vuln_type = vuln.get("vulnerability", "unknown")
+            
+            by_tool[tool] = by_tool.get(tool, 0) + 1
+            by_severity[severity] = by_severity.get(severity, 0) + 1
+            by_type[vuln_type] = by_type.get(vuln_type, 0) + 1
+        
+        report["vulnerability_summary"] = {
+            "by_tool": by_tool,
+            "by_severity": by_severity,
+            "by_type": by_type
+        }
+        
         with open(filename, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, ensure_ascii=False)
         logging.info(f"Report generated: {filename}")
 
 def _print_summary(results: List[Dict[str, Any]]) -> None:
-    total = len(results)
+    # Filter out info severity
+    filtered_results = [r for r in results if r.get('severity', '').lower() != 'info']
+    total = len(filtered_results)
     by_tool: Dict[str, int] = {}
     by_severity: Dict[str, int] = {}
-    for r in results:
+    for r in filtered_results:
         t = r.get("tool", "unknown")
         by_tool[t] = by_tool.get(t, 0) + 1
         sev = (r.get("severity") or "low").lower()
