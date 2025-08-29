@@ -5,7 +5,7 @@ import os
 from datetime import datetime
 import re
 import logging
-import fpdf
+from fpdf import FPDF
 
 def clean_ai_response(ai_response_text):
     """
@@ -72,35 +72,72 @@ For each finding, provide a structured JSON object with the following keys:
             enhanced_vulns.append(vuln)
     return enhanced_vulns
 
+class PDF(FPDF):
+    def __init__(self):
+        super().__init__()
+        # استخدم UTF-8 بدلاً من Latin-1
+        self.add_font('DejaVu', '', os.path.join(os.path.dirname(__file__), 'DejaVuSansCondensed.ttf'), uni=True)
+        self.add_font('DejaVu', 'B', os.path.join(os.path.dirname(__file__), 'DejaVuSansCondensed-Bold.ttf'), uni=True)
+
+    def header(self):
+        self.set_font('DejaVu', 'B', 10)
+        self.cell(0, 10, 'Security Vulnerability Report', 0, 1, 'C')
+        self.ln(5)
+
+    def footer(self):
+        self.set_y(-15)
+        self.set_font('DejaVu', '', 8)
+        self.cell(0, 10, f'Page {self.page_no()}', 0, 0, 'C')
+
+def download_fonts():
+    """
+    تنزيل الخطوط المطلوبة لدعم الرموز غير اللاتينية
+    """
+    import urllib.request
+    font_urls = {
+        'DejaVuSansCondensed.ttf': 'https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSansCondensed.ttf',
+        'DejaVuSansCondensed-Bold.ttf': 'https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSansCondensed-Bold.ttf'
+    }
+    
+    for font_name, url in font_urls.items():
+        if not os.path.exists(font_name):
+            print(f"Downloading font: {font_name}")
+            urllib.request.urlretrieve(url, font_name)
+
 def generate_pdf_report(report_data, output_file):
     """
     Generate a professional-looking PDF report from vulnerability data
     """
-    pdf = fpdf.FPDF(orientation='P', unit='mm', format='A4')
+    # تنزيل الخطوط إذا لم تكن موجودة
+    download_fonts()
+    
+    # استخدام فئة PDF المعدلة التي تدعم UTF-8
+    pdf = PDF()
+    pdf.set_auto_page_break(True, margin=15)
     pdf.add_page()
     
     # Add title
-    pdf.set_font('Arial', 'B', 16)
+    pdf.set_font('DejaVu', 'B', 16)
     pdf.cell(0, 10, 'Vulnerability Assessment Report', 0, 1, 'C')
     pdf.ln(5)
     
     # Add report generation date
-    pdf.set_font('Arial', '', 10)
+    pdf.set_font('DejaVu', '', 10)
     pdf.cell(0, 5, f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 0, 1, 'R')
     pdf.ln(5)
     
     # Add summary section
-    pdf.set_font('Arial', 'B', 14)
+    pdf.set_font('DejaVu', 'B', 14)
     pdf.cell(0, 10, 'Executive Summary', 0, 1)
     
-    pdf.set_font('Arial', '', 10)
+    pdf.set_font('DejaVu', '', 10)
     total_vulns = len(report_data.get("vulnerabilities", []))
     pdf.multi_cell(0, 5, f"Total vulnerabilities detected: {total_vulns}")
     
     # Add severity statistics
     summary = report_data.get("vulnerability_summary", {}).get("by_severity", {})
     pdf.ln(3)
-    pdf.set_font('Arial', 'B', 10)
+    pdf.set_font('DejaVu', 'B', 10)
     pdf.cell(0, 5, "Vulnerability Severity Breakdown:", 0, 1)
     
     # Draw severity bars with colors
@@ -114,11 +151,11 @@ def generate_pdf_report(report_data, output_file):
     for severity, color in severities:
         count = summary.get(severity, 0)
         if count > 0:
-            pdf.set_font('Arial', 'B', 10)
+            pdf.set_font('DejaVu', 'B', 10)
             pdf.set_text_color(*color)
             pdf.cell(20, 6, severity.upper(), 0, 0)
             pdf.set_text_color(0, 0, 0)
-            pdf.set_font('Arial', '', 10)
+            pdf.set_font('DejaVu', '', 10)
             pdf.cell(0, 6, f": {count}", 0, 1)
     
     # Reset text color
@@ -127,17 +164,17 @@ def generate_pdf_report(report_data, output_file):
     
     # Add tool statistics
     tool_summary = report_data.get("vulnerability_summary", {}).get("by_tool", {})
-    pdf.set_font('Arial', 'B', 10)
+    pdf.set_font('DejaVu', 'B', 10)
     pdf.cell(0, 5, "Vulnerabilities by Tool:", 0, 1)
     
-    pdf.set_font('Arial', '', 10)
+    pdf.set_font('DejaVu', '', 10)
     for tool, count in tool_summary.items():
         pdf.cell(0, 5, f"- {tool}: {count}", 0, 1)
     
     pdf.ln(10)
     
     # Detailed vulnerability list
-    pdf.set_font('Arial', 'B', 14)
+    pdf.set_font('DejaVu', 'B', 14)
     pdf.cell(0, 10, 'Detailed Findings', 0, 1)
     
     for i, vuln in enumerate(report_data.get("vulnerabilities", []), 1):
@@ -161,23 +198,23 @@ def generate_pdf_report(report_data, output_file):
             pdf.set_fill_color(200, 200, 200)
         
         # Vulnerability header
-        pdf.set_font('Arial', 'B', 12)
+        pdf.set_font('DejaVu', 'B', 12)
         pdf.cell(0, 8, f"{i}. {name}", 0, 1, 'L', 0)
         
         # Severity and tool info
-        pdf.set_font('Arial', 'B', 10)
+        pdf.set_font('DejaVu', 'B', 10)
         pdf.cell(20, 6, 'Severity:', 0, 0)
-        pdf.set_font('Arial', '', 10)
+        pdf.set_font('DejaVu', '', 10)
         pdf.cell(30, 6, severity, 0, 0, 'L', 1)
-        pdf.set_font('Arial', 'B', 10)
+        pdf.set_font('DejaVu', 'B', 10)
         pdf.cell(15, 6, 'Tool:', 0, 0)
-        pdf.set_font('Arial', '', 10)
+        pdf.set_font('DejaVu', '', 10)
         pdf.cell(0, 6, tool, 0, 1)
         
         # AI Analysis if available
         if 'ai_analysis' in vuln or 'ai_risk_assessment' in vuln:
             pdf.ln(2)
-            pdf.set_font('Arial', 'B', 10)
+            pdf.set_font('DejaVu', 'B', 10)
             pdf.cell(0, 5, 'AI Analysis:', 0, 1)
             
             ai_data = None
@@ -198,9 +235,9 @@ def generate_pdf_report(report_data, output_file):
                 for label, key in fields:
                     if key in ai_data:
                         value = str(ai_data[key])
-                        pdf.set_font('Arial', 'B', 9)
+                        pdf.set_font('DejaVu', 'B', 9)
                         pdf.cell(30, 5, f"{label}:", 0, 0)
-                        pdf.set_font('Arial', '', 9)
+                        pdf.set_font('DejaVu', '', 9)
                         
                         # Handle multi-line text
                         if len(value) > 70:
@@ -218,9 +255,9 @@ def generate_pdf_report(report_data, output_file):
                     details_obj = json.loads(details)
                     if isinstance(details_obj, dict) and 'description' in details_obj:
                         pdf.ln(1)
-                        pdf.set_font('Arial', 'B', 9)
+                        pdf.set_font('DejaVu', 'B', 9)
                         pdf.cell(0, 5, 'Description:', 0, 1)
-                        pdf.set_font('Arial', '', 9)
+                        pdf.set_font('DejaVu', '', 9)
                         pdf.multi_cell(0, 5, str(details_obj['description']))
             except (json.JSONDecodeError, TypeError):
                 pass
@@ -236,11 +273,11 @@ def generate_pdf_report(report_data, output_file):
     
     # Add recommendations section
     pdf.add_page()
-    pdf.set_font('Arial', 'B', 14)
+    pdf.set_font('DejaVu', 'B', 14)
     pdf.cell(0, 10, 'Recommendations', 0, 1)
     
     # Generate generic recommendations based on findings
-    pdf.set_font('Arial', '', 10)
+    pdf.set_font('DejaVu', '', 10)
     pdf.multi_cell(0, 5, "Based on the scan results, we recommend implementing the following security measures:")
     pdf.ln(3)
     
@@ -255,7 +292,8 @@ def generate_pdf_report(report_data, output_file):
     ]
     
     for rec in recommendations:
-        pdf.cell(5, 5, '•', 0, 0)
+        # استخدم "-" بدلاً من • لتجنب مشاكل الترميز
+        pdf.cell(5, 5, '-', 0, 0)
         pdf.multi_cell(0, 5, rec)
     
     # Save the PDF
@@ -268,6 +306,7 @@ def main():
     parser.add_argument('--output-report', required=True, help='Path to save the AI-enhanced JSON report.')
     parser.add_argument('--model', required=False, default=os.environ.get('AI_MODEL', 'llama3.1:8b'), help='Ollama model name')
     parser.add_argument('--pdf-output', required=False, help='Path to save the PDF report (default: report.pdf)')
+    parser.add_argument('--max-vulns-to-analyze', type=int, default=10, help='Maximum number of vulnerabilities to analyze with AI to improve performance')
     args = parser.parse_args()
 
     ollama_url = "http://localhost:11434/api/generate"
@@ -296,7 +335,18 @@ def main():
                 logf.write(f"[{datetime.now()}] Warning: No vulnerabilities/findings/alerts found in {rep}.\n")
                 continue
 
-            enhanced_vulns = analyze_vulns(vulns, args.model, logf, ollama_url, headers)
+            # تصفية النتائج لاستثناء info وتقييد العدد
+            vulns = [v for v in vulns if v.get('severity', '').lower() != 'info']
+            
+            # تحليل عدد محدود من الثغرات فقط
+            vulns_to_analyze = vulns[:args.max_vulns_to_analyze]
+            logf.write(f"[{datetime.now()}] Analyzing {len(vulns_to_analyze)} out of {len(vulns)} vulnerabilities to improve performance\n")
+            
+            enhanced_vulns = analyze_vulns(vulns_to_analyze, args.model, logf, ollama_url, headers)
+            
+            # إضافة باقي الثغرات بدون تحليل
+            remaining_vulns = vulns[args.max_vulns_to_analyze:]
+            enhanced_vulns.extend(remaining_vulns)
 
             enhanced_result = dict(report_data)
             enhanced_result['ai_analysis'] = {
