@@ -561,15 +561,14 @@ def generate_pdf_report(report_data, output_file):
         try:
             pdf.output(output_file)
             logging.info(f"PDF report successfully generated: {output_file}")
-            return output_file
+            return output_file  # تأكد من إرجاع المسار
         except Exception as e:
             logging.error(f"Error creating PDF: {e}")
-            # محاولة إنشاء PDF أبسط في حالة فشل الرئيسي
+            # محاولة إنشاء PDF أبسط
             return create_fallback_pdf(report_data, output_file)
     except Exception as e:
         logging.error(f"Error in PDF generation: {e}")
         return create_fallback_pdf(report_data, output_file)
-
 def create_fallback_pdf(report_data, output_file):
     """إنشاء تقرير PDF بسيط عندما تفشل الوظيفة الرئيسية"""
     try:
@@ -735,10 +734,41 @@ def main():
 
         logf.write(f"[{datetime.now()}] AI analysis complete. Enhanced report saved to {args.output_report}\n")
         
-        # إنشاء تقرير PDF
-        pdf_output = args.pdf_output or "vulnerability_report.pdf"
-        generate_pdf_report(final, pdf_output)
-        logf.write(f"[{datetime.now()}] PDF report generated: {pdf_output}\n")
-
+         # إنشاء تقرير PDF
+    pdf_output = args.pdf_output or "vulnerability_report.pdf"
+    pdf_file_path = generate_pdf_report(final, pdf_output)
+    
+    # إضافة تشخيص لتتبع وجود ملف PDF
+    logf.write(f"[{datetime.now()}] PDF generation complete, checking file: {pdf_output}\n")
+    if os.path.exists(pdf_output):
+        file_size = os.path.getsize(pdf_output)
+        logf.write(f"[{datetime.now()}] PDF file exists with size: {file_size} bytes\n")
+        print(f"PDF report successfully created: {pdf_output} ({file_size} bytes)")
+    else:
+        logf.write(f"[{datetime.now()}] ERROR: PDF file does not exist at expected path: {pdf_output}\n")
+        print(f"ERROR: PDF file not found at expected path: {pdf_output}")
+        # محاولة إنشاء PDF بسيط جدًا للتأكد من أن المسارات تعمل
+        try:
+            simple_pdf = FPDF()
+            simple_pdf.add_page()
+            simple_pdf.set_font('Arial', 'B', 16)
+            simple_pdf.cell(0, 10, 'Emergency Fallback PDF', 0, 1, 'C')
+            simple_pdf.set_font('Arial', '', 12)
+            simple_pdf.cell(0, 10, f"Generated at {datetime.now()}", 0, 1)
+            simple_pdf.output(pdf_output)
+            logf.write(f"[{datetime.now()}] Created emergency fallback PDF\n")
+            print(f"Created emergency fallback PDF: {pdf_output}")
+        except Exception as e:
+            logf.write(f"[{datetime.now()}] Failed to create emergency PDF: {e}\n")
+            print(f"Failed to create emergency PDF: {e}")
+    
+    # طباعة محتويات الدليل الحالي
+    try:
+        dir_contents = os.listdir('.')
+        logf.write(f"[{datetime.now()}] Directory contents: {dir_contents}\n")
+        print(f"Directory contents: {dir_contents}")
+    except Exception as e:
+        logf.write(f"[{datetime.now()}] Failed to list directory: {e}\n")
+        print(f"Failed to list directory: {e}")
 if __name__ == '__main__':
     main()
