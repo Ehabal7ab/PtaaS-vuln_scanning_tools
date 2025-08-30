@@ -6,15 +6,9 @@ from datetime import datetime
 import re
 import logging
 import sys
-from fpdf import FPDF, HTMLMixin
-from PIL import Image
-import tempfile
-import textwrap
-import io
-import base64
-import hashlib
+from fpdf import FPDF
 
-# Configure logging
+# تكوين السجلات
 logging.basicConfig(
     level=logging.INFO,
     format='[%(asctime)s] %(levelname)s: %(message)s',
@@ -24,40 +18,41 @@ logging.basicConfig(
     ]
 )
 
-# Custom FPDF class with HTML support
-class PDF(FPDF, HTMLMixin):
+# إنشاء فئة مخصصة للتقرير
+class VulnerabilityReportPDF(FPDF):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.add_font('Roboto', '', 'Roboto-Regular.ttf', uni=True)
-        self.add_font('Roboto', 'B', 'Roboto-Bold.ttf', uni=True)
-        self.add_font('Roboto', 'I', 'Roboto-Italic.ttf', uni=True)
-        self.add_font('Roboto', 'BI', 'Roboto-BoldItalic.ttf', uni=True)
-        self.set_font('Roboto', '', 10)
+        self.set_auto_page_break(True, margin=15)
         
     def footer(self):
         self.set_y(-15)
-        self.set_font('Roboto', 'I', 8)
+        self.set_font('Arial', 'I', 8)
         self.set_text_color(128, 128, 128)
         self.cell(0, 10, f'Page {self.page_no()}/{{nb}}', 0, 0, 'C')
 
-def download_fonts():
-    """Download Roboto fonts if not present"""
-    font_urls = {
-        'Roboto-Regular.ttf': 'https://github.com/google/fonts/raw/main/apache/roboto/Roboto-Regular.ttf',
-        'Roboto-Bold.ttf': 'https://github.com/google/fonts/raw/main/apache/roboto/Roboto-Bold.ttf',
-        'Roboto-Italic.ttf': 'https://github.com/google/fonts/raw/main/apache/roboto/Roboto-Italic.ttf',
-        'Roboto-BoldItalic.ttf': 'https://github.com/google/fonts/raw/main/apache/roboto/Roboto-BoldItalic.ttf'
-    }
-    
-    for font_file, url in font_urls.items():
-        if not os.path.exists(font_file):
-            try:
-                logging.info(f"Downloading font: {font_file}")
-                response = requests.get(url)
-                with open(font_file, 'wb') as f:
-                    f.write(response.content)
-            except Exception as e:
-                logging.error(f"Failed to download font {font_file}: {e}")
+    def chapter_title(self, title, fill_color=(41, 128, 185)):
+        self.set_fill_color(*fill_color)
+        self.rect(0, 0, 210, 20, 'F')
+        self.set_y(5)
+        self.set_font('Arial', 'B', 16)
+        self.set_text_color(255, 255, 255)
+        self.cell(0, 10, title, 0, 1, 'C')
+        self.set_text_color(0, 0, 0)
+        self.set_y(25)
+        
+    def vulnerability_header(self, index, name, severity, fill_color):
+        # تأكد من عدم وجود مشاكل في النص
+        if isinstance(name, str) and len(name) > 70:
+            name = name[:70] + "..."
+            
+        self.set_fill_color(*fill_color)
+        self.rect(10, self.get_y(), 190, 12, 'F')
+        self.set_text_color(255, 255, 255)
+        self.set_font('Arial', 'B', 12)
+        self.set_xy(12, self.get_y() + 2)
+        self.cell(186, 8, f"{index}. {name}", 0, 1)
+        self.set_text_color(0, 0, 0)
+        self.ln(2)
 
 def clean_ai_response(ai_response_text):
     """
@@ -69,7 +64,7 @@ def clean_ai_response(ai_response_text):
 
 def analyze_vulns(vulns, model, logf, ollama_url, headers):
     enhanced_vulns = []
-    # Filter out info severity vulnerabilities
+    # تصفية الثغرات منخفضة الخطورة
     filtered_vulns = [v for v in vulns if v.get('severity', '').lower() != 'info']
     
     for vuln in filtered_vulns:
@@ -124,207 +119,117 @@ For each finding, provide a structured JSON object with the following keys:
             enhanced_vulns.append(vuln)
     return enhanced_vulns
 
-def create_severity_chart(stats):
-    """Create a simple severity distribution pie chart image"""
-    try:
-        import matplotlib.pyplot as plt
-        
-        # Define severity colors
-        colors = {
-            'critical': '#ff0000',  # Red
-            'high': '#ff6600',      # Orange
-            'medium': '#ffcc00',    # Yellow
-            'low': '#00cc00'        # Green
-        }
-        
-        # Extract data
-        labels = []
-        sizes = []
-        chart_colors = []
-        
-        for sev, count in stats.items():
-            if count > 0:
-                labels.append(sev.upper())
-                sizes.append(count)
-                chart_colors.append(colors.get(sev.lower(), '#cccccc'))
-        
-        if not sizes:
-            return None
-            
-        # Create pie chart
-        plt.figure(figsize=(5, 3))
-        plt.pie(sizes, labels=labels, colors=chart_colors, autopct='%1.1f%%', startangle=90)
-        plt.axis('equal')
-        plt.title('Vulnerability Severity Distribution')
-        
-        # Save to buffer
-        buf = io.BytesIO()
-        plt.savefig(buf, format='png', dpi=300, bbox_inches='tight')
-        plt.close()
-        buf.seek(0)
-        
-        # Save to temporary file
-        temp_file = f"severity_chart_{hashlib.md5(str(stats).encode()).hexdigest()}.png"
-        with open(temp_file, 'wb') as f:
-            f.write(buf.getvalue())
-        
-        return temp_file
-    except Exception as e:
-        logging.error(f"Failed to create chart: {e}")
-        return None
-
 def generate_pdf_report(report_data, output_file):
     """
-    Generate a professional-looking PDF report from vulnerability data
-    with modern design and comprehensive information.
+    إنشاء تقرير PDF احترافي ومنسق من بيانات الثغرات الأمنية
     """
     try:
-        # Download fonts first
-        download_fonts()
-        
-        # Initialize PDF
-        pdf = PDF(orientation='P', unit='mm', format='A4')
+        # تهيئة ملف PDF
+        pdf = VulnerabilityReportPDF(orientation='P', unit='mm', format='A4')
         pdf.set_author('Security Scanner with AI Analysis')
         pdf.set_title('Vulnerability Assessment Report')
         pdf.set_creation_date(datetime.now())
         pdf.alias_nb_pages()
-        pdf.set_auto_page_break(True, margin=15)
         
-        # Cover page
+        # صفحة الغلاف
         pdf.add_page()
         
-        # Company/Logo placeholder
+        # خلفية سوداء للغلاف
         pdf.set_fill_color(30, 30, 30)
         pdf.rect(0, 0, 210, 297, 'F')
         
-        # Title
+        # عنوان التقرير
         pdf.set_y(60)
-        pdf.set_font('Roboto', 'B', 28)
+        pdf.set_font('Arial', 'B', 28)
         pdf.set_text_color(255, 255, 255)
         pdf.cell(0, 20, 'VULNERABILITY', 0, 1, 'C')
         pdf.cell(0, 20, 'ASSESSMENT REPORT', 0, 1, 'C')
         
-        # Date
+        # تاريخ إنشاء التقرير
         pdf.set_y(120)
-        pdf.set_font('Roboto', '', 14)
+        pdf.set_font('Arial', '', 14)
         pdf.set_text_color(200, 200, 200)
         pdf.cell(0, 10, f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", 0, 1, 'C')
         
-        # Executive Summary section
+        # قسم الملخص التنفيذي
         pdf.add_page()
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_fill_color(41, 128, 185)  # Blue header
-        pdf.rect(0, 0, 210, 20, 'F')
-        pdf.set_y(5)
-        pdf.set_font('Roboto', 'B', 16)
-        pdf.set_text_color(255, 255, 255)
-        pdf.cell(0, 10, 'EXECUTIVE SUMMARY', 0, 1, 'C')
+        pdf.chapter_title('EXECUTIVE SUMMARY')
         
-        # Reset text color
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_y(25)
-        
-        # Total vulnerabilities
+        # إجمالي الثغرات
         total_vulns = len([v for v in report_data.get("vulnerabilities", []) 
                           if v.get('severity', '').lower() != 'info'])
         
-        pdf.set_font('Roboto', 'B', 12)
+        pdf.set_font('Arial', 'B', 12)
         pdf.cell(0, 10, f"Total Vulnerabilities Detected: {total_vulns}", 0, 1)
         
-        # Add severity statistics
+        # إضافة إحصائيات الخطورة
         summary = report_data.get("vulnerability_summary", {}).get("by_severity", {})
         
-        # Try to create a chart
-        chart_file = create_severity_chart(summary)
-        if chart_file and os.path.exists(chart_file):
-            pdf.ln(5)
-            pdf.cell(0, 10, "Vulnerability Severity Distribution:", 0, 1)
-            pdf.image(chart_file, x=55, y=None, w=100)
-            pdf.ln(5)
-            try:
-                os.remove(chart_file)
-            except:
-                pass
-        
-        # Draw severity bars with colors
+        # رسم شرائط الخطورة بالألوان
         severities = [
-            ("critical", (255, 0, 0)),  # Red
-            ("high", (255, 102, 0)),    # Orange
-            ("medium", (255, 204, 0)),  # Yellow
-            ("low", (0, 204, 0))        # Green
+            ("critical", (255, 0, 0)),  # أحمر
+            ("high", (255, 102, 0)),    # برتقالي
+            ("medium", (255, 204, 0)),  # أصفر
+            ("low", (0, 204, 0))        # أخضر
         ]
         
         pdf.ln(5)
-        pdf.set_font('Roboto', 'B', 12)
+        pdf.set_font('Arial', 'B', 12)
         pdf.cell(0, 10, "Vulnerability Breakdown:", 0, 1)
         
         for severity, color in severities:
             count = summary.get(severity, 0)
             if count > 0:
-                pdf.set_font('Roboto', 'B', 11)
+                pdf.set_font('Arial', 'B', 11)
                 pdf.set_text_color(*color)
                 pdf.cell(30, 8, severity.upper(), 0, 0)
                 pdf.set_text_color(0, 0, 0)
-                pdf.set_font('Roboto', '', 11)
+                pdf.set_font('Arial', '', 11)
                 pdf.cell(0, 8, f": {count}", 0, 1)
                 
-                # Add severity bar
-                bar_length = min(150, count * 15)  # Scale bar length
+                # إضافة شريط الخطورة
+                bar_length = min(150, count * 15)
                 pdf.set_fill_color(*color)
                 pdf.rect(30, pdf.get_y(), bar_length, 5, 'F')
                 pdf.ln(8)
         
-        # Reset text color
-        pdf.set_text_color(0, 0, 0)
-        
-        # Add tool statistics
+        # إضافة إحصائيات الأدوات
         tool_summary = report_data.get("vulnerability_summary", {}).get("by_tool", {})
         pdf.ln(5)
-        pdf.set_font('Roboto', 'B', 12)
+        pdf.set_font('Arial', 'B', 12)
         pdf.cell(0, 10, "Vulnerabilities by Tool:", 0, 1)
         
         for tool, count in tool_summary.items():
-            pdf.set_font('Roboto', '', 11)
+            pdf.set_font('Arial', '', 11)
             pdf.cell(40, 8, f"{tool.upper()}", 0, 0)
             pdf.cell(0, 8, f": {count}", 0, 1)
         
-        # Table of Contents
+        # جدول المحتويات
         pdf.add_page()
-        pdf.set_fill_color(41, 128, 185)  # Blue header
-        pdf.rect(0, 0, 210, 20, 'F')
-        pdf.set_y(5)
-        pdf.set_font('Roboto', 'B', 16)
-        pdf.set_text_color(255, 255, 255)
-        pdf.cell(0, 10, 'TABLE OF CONTENTS', 0, 1, 'C')
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_y(25)
+        pdf.chapter_title('TABLE OF CONTENTS')
         
-        pdf.set_font('Roboto', '', 12)
+        pdf.set_font('Arial', '', 12)
         pdf.cell(0, 10, "1. Executive Summary", 0, 1)
         pdf.cell(0, 10, "2. Detailed Findings", 0, 1)
         pdf.cell(0, 10, "3. Recommendations", 0, 1)
         pdf.cell(0, 10, "4. Appendix: Methodology", 0, 1)
         
-        # Detailed findings section
+        # قسم التفاصيل المفصلة
         pdf.add_page()
-        pdf.set_fill_color(41, 128, 185)  # Blue header
-        pdf.rect(0, 0, 210, 20, 'F')
-        pdf.set_y(5)
-        pdf.set_font('Roboto', 'B', 16)
-        pdf.set_text_color(255, 255, 255)
-        pdf.cell(0, 10, 'DETAILED FINDINGS', 0, 1, 'C')
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_y(25)
+        pdf.chapter_title('DETAILED FINDINGS')
+        
+        # مصفوفة لتتبع توصيات العلاج من تحليل الذكاء الاصطناعي
+        ai_remediation_steps = []
         
         for i, vuln in enumerate(report_data.get("vulnerabilities", []), 1):
             if vuln.get('severity', '').lower() == 'info':
-                continue  # Skip info severity vulnerabilities
+                continue  # تجاوز الثغرات ذات مستوى المعلومات فقط
                 
             severity = vuln.get('severity', 'Unknown').upper()
             name = vuln.get('vulnerability', 'Unknown Vulnerability')
             tool = vuln.get('tool', 'Unknown Tool')
             
-            # Set color based on severity
+            # تحديد اللون بناءً على الخطورة
             if severity.lower() == 'critical':
                 header_color = (255, 0, 0)
             elif severity.lower() == 'high':
@@ -336,43 +241,36 @@ def generate_pdf_report(report_data, output_file):
             else:
                 header_color = (100, 100, 100)
             
-            # Check if we need a new page
+            # التحقق من الحاجة إلى صفحة جديدة
             if pdf.get_y() > 240:
                 pdf.add_page()
                 pdf.set_y(25)
             
-            # Vulnerability section header with colored background
-            pdf.set_fill_color(*header_color)
-            pdf.rect(10, pdf.get_y(), 190, 12, 'F')
-            pdf.set_text_color(255, 255, 255)
-            pdf.set_font('Roboto', 'B', 12)
-            pdf.set_xy(12, pdf.get_y() + 2)
-            pdf.cell(186, 8, f"{i}. {name[:70]}", 0, 1)
-            pdf.set_text_color(0, 0, 0)
-            pdf.ln(2)
+            # رأس قسم الثغرة مع خلفية ملونة
+            pdf.vulnerability_header(i, name, severity, header_color)
             
-            # Create a metadata box
-            pdf.set_fill_color(240, 240, 240)  # Light gray background
+            # إنشاء مربع البيانات الوصفية
+            pdf.set_fill_color(240, 240, 240)  # خلفية رمادية فاتحة
             start_y = pdf.get_y()
             pdf.rect(15, start_y, 180, 20, 'F')
             
-            # Severity and tool info
+            # معلومات الخطورة والأداة
             pdf.set_xy(20, start_y + 2)
-            pdf.set_font('Roboto', 'B', 10)
+            pdf.set_font('Arial', 'B', 10)
             pdf.cell(20, 8, 'Severity:', 0, 0)
             
-            # Severity label with color
-            pdf.set_font('Roboto', 'B', 10)
+            # تسمية الخطورة مع اللون
+            pdf.set_font('Arial', 'B', 10)
             pdf.set_text_color(*header_color)
             pdf.cell(30, 8, severity, 0, 0)
             pdf.set_text_color(0, 0, 0)
             
-            pdf.set_font('Roboto', 'B', 10)
+            pdf.set_font('Arial', 'B', 10)
             pdf.cell(15, 8, 'Tool:', 0, 0)
-            pdf.set_font('Roboto', '', 10)
+            pdf.set_font('Arial', '', 10)
             pdf.cell(40, 8, tool.upper(), 0, 0)
             
-            # Add a reference ID if available
+            # إضافة معرف مرجعي إذا كان متاحًا
             details_obj = None
             if 'details' in vuln and isinstance(vuln['details'], str):
                 try:
@@ -383,91 +281,107 @@ def generate_pdf_report(report_data, output_file):
             if details_obj and ('osvdb_id' in details_obj or 'id' in details_obj):
                 ref_id = details_obj.get('osvdb_id') or details_obj.get('id')
                 if ref_id:
-                    pdf.set_font('Roboto', 'B', 10)
+                    pdf.set_font('Arial', 'B', 10)
                     pdf.cell(20, 8, 'Ref ID:', 0, 0)
-                    pdf.set_font('Roboto', '', 10)
+                    pdf.set_font('Arial', '', 10)
                     pdf.cell(0, 8, str(ref_id), 0, 0)
             
             pdf.ln(12)
             
-            # AI Analysis section
-            if 'ai_analysis' in vuln or any(key.startswith('ai_') for key in vuln.keys()):
-                ai_data = None
+            # قسم تحليل الذكاء الاصطناعي
+            ai_data = None
+            
+            # تحديد أي بيانات تحليل الذكاء الاصطناعي لاستخدامها
+            if 'ai_analysis' in vuln and isinstance(vuln['ai_analysis'], list) and len(vuln['ai_analysis']) > 0:
+                ai_data = vuln['ai_analysis'][0]
+            elif any(key.startswith('ai_') for key in vuln.keys()):
+                ai_data = vuln
+            elif 'vulnerabilities' in vuln and isinstance(vuln['vulnerabilities'], list) and len(vuln['vulnerabilities']) > 0:
+                ai_data = vuln['vulnerabilities'][0]
                 
-                # Determine which AI analysis data to use
-                if 'ai_analysis' in vuln and isinstance(vuln['ai_analysis'], list) and len(vuln['ai_analysis']) > 0:
-                    ai_data = vuln['ai_analysis'][0]
-                elif any(key.startswith('ai_') for key in vuln.keys()):
-                    ai_data = vuln
+            # عرض تحليل الذكاء الاصطناعي إذا كان متاحًا
+            if ai_data:
+                # رأس تحليل الذكاء الاصطناعي
+                pdf.set_fill_color(70, 130, 180)  # أزرق فولاذي
+                pdf.rect(15, pdf.get_y(), 180, 10, 'F')
+                pdf.set_font('Arial', 'B', 11)
+                pdf.set_text_color(255, 255, 255)
+                pdf.set_xy(20, pdf.get_y() + 2)
+                pdf.cell(0, 6, 'AI ANALYSIS', 0, 1)
+                pdf.set_text_color(0, 0, 0)
+                pdf.ln(2)
                 
-                if ai_data:
-                    # AI Analysis header
-                    pdf.set_fill_color(70, 130, 180)  # Steel Blue
-                    pdf.rect(15, pdf.get_y(), 180, 10, 'F')
-                    pdf.set_font('Roboto', 'B', 11)
-                    pdf.set_text_color(255, 255, 255)
-                    pdf.set_xy(20, pdf.get_y() + 2)
-                    pdf.cell(0, 6, 'AI ANALYSIS', 0, 1)
-                    pdf.set_text_color(0, 0, 0)
-                    pdf.ln(2)
-                    
-                    # Process AI data fields
-                    fields = [
-                        ('AI Risk Assessment', 'ai_risk_assessment'),
-                        ('Exploitability', 'ai_exploitability'),
-                        ('Attack Scenario', 'ai_attack_scenario'),
-                        ('Impact', 'ai_impact'),
-                        ('Remediation', 'ai_remediation_step'),
-                        ('Vulnerability Name', 'vulnerability_name')
-                    ]
-                    
-                    for label, key in fields:
+                # حقول بيانات تحليل الذكاء الاصطناعي
+                fields = [
+                    ('AI Risk Assessment', ['ai_risk_assessment']),
+                    ('Vulnerability Name', ['vulnerability_name']),
+                    ('Exploitability', ['ai_exploitability']),
+                    ('Attack Scenario', ['ai_attack_scenario']),
+                    ('Impact', ['ai_impact']),
+                    ('Remediation', ['ai_remediation_step'])
+                ]
+                
+                for label, keys in fields:
+                    for key in keys:
                         if key in ai_data:
                             value = str(ai_data[key])
                             
-                            pdf.set_font('Roboto', 'B', 10)
+                            # جمع خطوات العلاج لقسم التوصيات
+                            if key == 'ai_remediation_step' and value:
+                                ai_remediation_steps.append(value)
+                                
+                            pdf.set_font('Arial', 'B', 10)
                             pdf.set_x(20)
                             pdf.cell(40, 6, f"{label}:", 0, 0)
                             
-                            # Format text
-                            pdf.set_font('Roboto', '', 10)
+                            # تنسيق النص
+                            pdf.set_font('Arial', '', 10)
                             
-                            # Use multi_cell for longer text
+                            # استخدام multi_cell للنصوص الطويلة
                             if len(value) > 70:
                                 pdf.ln()
                                 pdf.set_x(25)
-                                wrapped_text = textwrap.fill(value, width=80)
-                                pdf.multi_cell(165, 6, wrapped_text)
+                                
+                                # معالجة النص بشكل آمن للأسطر المتعددة
+                                lines = []
+                                for i in range(0, len(value), 80):
+                                    lines.append(value[i:i+80])
+                                
+                                for line in lines:
+                                    pdf.multi_cell(165, 6, line)
                             else:
                                 pdf.cell(0, 6, value, 0, 1)
                             
                             pdf.ln(2)
                 
-                # Raw AI response for debugging
-                if 'ai_raw_response' in vuln:
-                    pdf.set_font('Roboto', 'I', 8)
-                    pdf.set_x(20)
-                    pdf.multi_cell(165, 4, f"AI Raw Response: {vuln['ai_raw_response'][:200]}...")
-                    pdf.ln(2)
+            # استجابة الذكاء الاصطناعي الخام للتصحيح
+            if 'ai_raw_response' in vuln:
+                pdf.set_font('Arial', 'I', 8)
+                pdf.set_x(20)
+                raw_response = vuln.get('ai_raw_response', '')
+                if raw_response and len(raw_response) > 200:
+                    raw_response = raw_response[:200] + "..."
+                pdf.multi_cell(165, 4, f"AI Raw Response: {raw_response}")
+                pdf.ln(2)
             
-            # Technical Details
+            # التفاصيل التقنية
             if 'details' in vuln:
                 try:
                     details = vuln['details']
                     if isinstance(details, str):
                         details_obj = json.loads(details)
                         
-                        # Technical Details header
-                        pdf.set_fill_color(100, 100, 100)  # Gray
+                        # رأس التفاصيل التقنية
+                        pdf.set_fill_color(100, 100, 100)  # رمادي
                         pdf.rect(15, pdf.get_y(), 180, 10, 'F')
-                        pdf.set_font('Roboto', 'B', 11)
+                        pdf.set_font('Arial', 'B', 11)
                         pdf.set_text_color(255, 255, 255)
                         pdf.set_xy(20, pdf.get_y() + 2)
                         pdf.cell(0, 6, 'TECHNICAL DETAILS', 0, 1)
                         pdf.set_text_color(0, 0, 0)
                         pdf.ln(2)
                         
-                        # Parse details object
+                        # تحليل كائن التفاصيل
                         detail_fields = [
                             ('Description', 'description'),
                             ('URL/Path', 'url_path'),
@@ -481,87 +395,88 @@ def generate_pdf_report(report_data, output_file):
                             if key in details_obj and details_obj[key]:
                                 value = str(details_obj[key])
                                 
-                                pdf.set_font('Roboto', 'B', 10)
+                                pdf.set_font('Arial', 'B', 10)
                                 pdf.set_x(20)
                                 pdf.cell(40, 6, f"{label}:", 0, 0)
                                 
-                                # Format text
-                                pdf.set_font('Roboto', '', 10)
+                                # تنسيق النص
+                                pdf.set_font('Arial', '', 10)
                                 
-                                # Use multi_cell for longer text
+                                # استخدام multi_cell للنصوص الطويلة
                                 if len(value) > 70:
                                     pdf.ln()
                                     pdf.set_x(25)
-                                    wrapped_text = textwrap.fill(value, width=80)
-                                    pdf.multi_cell(165, 6, wrapped_text)
+                                    # معالجة آمنة للنص متعدد الأسطر
+                                    lines = []
+                                    for j in range(0, len(value), 80):
+                                        lines.append(value[j:j+80])
+                                    for line in lines:
+                                        pdf.multi_cell(165, 6, line)
                                 else:
                                     pdf.cell(0, 6, value, 0, 1)
                                 
                                 pdf.ln(2)
                         
-                        # Additional info if present
+                        # معلومات إضافية إذا كانت موجودة
                         if 'additional_info' in details_obj and isinstance(details_obj['additional_info'], list):
-                            pdf.set_font('Roboto', 'B', 10)
+                            pdf.set_font('Arial', 'B', 10)
                             pdf.set_x(20)
                             pdf.cell(0, 6, "Additional Information:", 0, 1)
                             
-                            pdf.set_font('Roboto', '', 9)
+                            pdf.set_font('Arial', '', 9)
                             for info in details_obj['additional_info']:
                                 pdf.set_x(25)
-                                pdf.multi_cell(165, 5, f"• {info}")
-                
-                except (json.JSONDecodeError, TypeError) as e:
-                    # If details parsing fails, show raw details
-                    pdf.set_font('Roboto', 'I', 9)
+                                pdf.multi_cell(165, 5, f"- {info}")
+                except Exception as e:
+                    # إذا فشل تحليل التفاصيل، عرض التفاصيل الخام
+                    pdf.set_font('Arial', 'I', 9)
                     pdf.set_x(20)
-                    pdf.multi_cell(165, 5, f"Raw details: {str(vuln['details'])[:200]}...")
+                    raw_details = str(vuln.get('details', ''))
+                    if raw_details and len(raw_details) > 200:
+                        raw_details = raw_details[:200] + "..."
+                    pdf.multi_cell(165, 5, f"Raw details: {raw_details}")
             
-            # Add a separator line between vulnerabilities
+            # إضافة خط فاصل بين الثغرات
             pdf.ln(5)
             pdf.set_draw_color(200, 200, 200)
             pdf.line(15, pdf.get_y(), 195, pdf.get_y())
             pdf.ln(8)
         
-        # Recommendations section
+        # قسم التوصيات
         pdf.add_page()
-        pdf.set_fill_color(41, 128, 185)  # Blue header
-        pdf.rect(0, 0, 210, 20, 'F')
-        pdf.set_y(5)
-        pdf.set_font('Roboto', 'B', 16)
-        pdf.set_text_color(255, 255, 255)
-        pdf.cell(0, 10, 'RECOMMENDATIONS', 0, 1, 'C')
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_y(25)
+        pdf.chapter_title('RECOMMENDATIONS')
         
-        # Find all unique remediation steps from AI analysis
-        remediation_steps = set()
-        for vuln in report_data.get("vulnerabilities", []):
-            ai_data = None
-            if 'ai_analysis' in vuln and isinstance(vuln['ai_analysis'], list) and vuln['ai_analysis']:
-                ai_data = vuln['ai_analysis'][0]
-            elif 'ai_remediation_step' in vuln:
-                ai_data = vuln
-                
-            if ai_data and 'ai_remediation_step' in ai_data:
-                remediation_steps.add(ai_data['ai_remediation_step'])
-        
-        # Display AI-generated remediation steps first
-        if remediation_steps:
-            pdf.set_font('Roboto', 'B', 12)
+        # عرض خطوات العلاج المولدة من الذكاء الاصطناعي أولاً
+        if ai_remediation_steps:
+            pdf.set_font('Arial', 'B', 12)
             pdf.cell(0, 10, "AI-Generated Remediation Steps:", 0, 1)
             
-            pdf.set_font('Roboto', '', 11)
-            for i, step in enumerate(remediation_steps, 1):
+            # إزالة التكرارات
+            unique_steps = list(set(ai_remediation_steps))
+            
+            pdf.set_font('Arial', '', 11)
+            for i, step in enumerate(unique_steps, 1):
                 pdf.set_x(15)
                 pdf.cell(10, 8, f"{i}.", 0, 0)
                 
-                wrapped_text = textwrap.fill(step, width=80)
-                pdf.multi_cell(165, 6, wrapped_text)
+                # معالجة النص متعدد الأسطر بشكل آمن
+                lines = []
+                for j in range(0, len(step), 80):
+                    lines.append(step[j:j+80])
+                
+                if len(lines) > 1:
+                    pdf.ln()
+                    pdf.set_x(25)
+                    for line in lines:
+                        pdf.multi_cell(165, 6, line)
+                else:
+                    pdf.multi_cell(165, 6, step)
+                
                 pdf.ln(2)
         
-        # Add general recommendations
+        # إضافة توصيات عامة
         pdf.ln(5)
-        pdf.set_font('Roboto', 'B', 12)
+        pdf.set_font('Arial', 'B', 12)
         pdf.cell(0, 10, "General Security Recommendations:", 0, 1)
         
         recommendations = [
@@ -577,30 +492,34 @@ def generate_pdf_report(report_data, output_file):
             "Perform periodic penetration testing and vulnerability assessments."
         ]
         
-        pdf.set_font('Roboto', '', 11)
+        pdf.set_font('Arial', '', 11)
         for i, rec in enumerate(recommendations, 1):
             pdf.set_x(15)
             pdf.cell(10, 8, f"{i}.", 0, 0)
             
-            wrapped_text = textwrap.fill(rec, width=80)
-            pdf.multi_cell(165, 6, wrapped_text)
+            # معالجة النص متعدد الأسطر بشكل آمن
+            lines = []
+            for j in range(0, len(rec), 80):
+                lines.append(rec[j:j+80])
+            
+            if len(lines) > 1:
+                pdf.ln()
+                pdf.set_x(25)
+                for line in lines:
+                    pdf.multi_cell(165, 6, line)
+            else:
+                pdf.multi_cell(165, 6, rec)
+            
             pdf.ln(2)
         
-        # Methodology appendix
+        # قسم منهجية الملحق
         pdf.add_page()
-        pdf.set_fill_color(41, 128, 185)  # Blue header
-        pdf.rect(0, 0, 210, 20, 'F')
-        pdf.set_y(5)
-        pdf.set_font('Roboto', 'B', 16)
-        pdf.set_text_color(255, 255, 255)
-        pdf.cell(0, 10, 'APPENDIX: METHODOLOGY', 0, 1, 'C')
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_y(25)
+        pdf.chapter_title('APPENDIX: METHODOLOGY')
         
-        pdf.set_font('Roboto', 'B', 12)
+        pdf.set_font('Arial', 'B', 12)
         pdf.cell(0, 10, "Assessment Methodology", 0, 1)
         
-        pdf.set_font('Roboto', '', 11)
+        pdf.set_font('Arial', '', 11)
         pdf.multi_cell(0, 6, "This vulnerability assessment was conducted using a combination of industry-standard security tools and AI-based analysis. The following methodology was employed:")
         pdf.ln(2)
         
@@ -619,7 +538,7 @@ def generate_pdf_report(report_data, output_file):
             pdf.ln(2)
         
         pdf.ln(5)
-        pdf.set_font('Roboto', 'B', 12)
+        pdf.set_font('Arial', 'B', 12)
         pdf.cell(0, 10, "Tools Used", 0, 1)
         
         tools = [
@@ -630,64 +549,114 @@ def generate_pdf_report(report_data, output_file):
         ]
         
         for tool in tools:
-            pdf.set_font('Roboto', 'B', 11)
+            pdf.set_font('Arial', 'B', 11)
             pdf.cell(0, 8, tool["name"], 0, 1)
             
-            pdf.set_font('Roboto', '', 10)
+            pdf.set_font('Arial', '', 10)
             pdf.set_x(15)
             pdf.multi_cell(175, 6, tool["description"])
             pdf.ln(2)
         
-        # Save the PDF
+        # حفظ ملف PDF
         try:
             pdf.output(output_file)
             logging.info(f"PDF report successfully generated: {output_file}")
             return output_file
         except Exception as e:
             logging.error(f"Error creating PDF: {e}")
-            # Try a simpler PDF with basic font if the custom one fails
+            # محاولة إنشاء PDF أبسط في حالة فشل الرئيسي
             return create_fallback_pdf(report_data, output_file)
     except Exception as e:
         logging.error(f"Error in PDF generation: {e}")
         return create_fallback_pdf(report_data, output_file)
 
 def create_fallback_pdf(report_data, output_file):
-    """Create a simpler PDF report when the main function fails"""
+    """إنشاء تقرير PDF بسيط عندما تفشل الوظيفة الرئيسية"""
     try:
         pdf = FPDF()
         pdf.add_page()
         pdf.set_font('Arial', 'B', 16)
         pdf.cell(0, 10, 'Vulnerability Assessment Report', 0, 1, 'C')
+        pdf.ln(5)
         
-        # Add basic info
+        # إضافة معلومات أساسية
         pdf.set_font('Arial', '', 12)
-        total_vulns = len([v for v in report_data.get("vulnerabilities", []) 
-                          if v.get('severity', '').lower() != 'info'])
+        total_vulns = len(report_data.get("vulnerabilities", []))
         pdf.cell(0, 10, f"Total vulnerabilities: {total_vulns}", 0, 1)
         
-        # Add findings
+        # ملخص الخطورة
+        summary = report_data.get("vulnerability_summary", {}).get("by_severity", {})
+        pdf.set_font('Arial', 'B', 12)
+        pdf.cell(0, 10, "Severity Summary:", 0, 1)
+        
+        pdf.set_font('Arial', '', 11)
+        for severity, count in summary.items():
+            pdf.cell(0, 8, f"- {severity}: {count}", 0, 1)
+            
+        # ملخص الأدوات
+        tool_summary = report_data.get("vulnerability_summary", {}).get("by_tool", {})
+        pdf.set_font('Arial', 'B', 12)
+        pdf.cell(0, 10, "Tool Summary:", 0, 1)
+        
+        pdf.set_font('Arial', '', 11)
+        for tool, count in tool_summary.items():
+            pdf.cell(0, 8, f"- {tool}: {count}", 0, 1)
+        
+        # إضافة النتائج
+        pdf.add_page()
         pdf.set_font('Arial', 'B', 14)
         pdf.cell(0, 10, "Vulnerabilities:", 0, 1)
         
         for i, vuln in enumerate(report_data.get("vulnerabilities", []), 1):
-            if vuln.get('severity', '').lower() == 'info':
-                continue
+            if i > 1 and i % 5 == 0:  # صفحة جديدة كل 5 ثغرات للقراءة بسهولة
+                pdf.add_page()
                 
+            # عنوان الثغرة
             pdf.set_font('Arial', 'B', 12)
-            pdf.cell(0, 8, f"{i}. {vuln.get('vulnerability', 'Unknown')}", 0, 1)
+            name = vuln.get('vulnerability', 'Unknown')
+            pdf.cell(0, 8, f"{i}. {name}", 0, 1)
             
+            # معلومات أساسية
             pdf.set_font('Arial', '', 10)
-            pdf.cell(30, 6, f"Severity: {vuln.get('severity', 'Unknown')}", 0, 1)
-            pdf.cell(30, 6, f"Tool: {vuln.get('tool', 'Unknown')}", 0, 1)
+            pdf.cell(0, 6, f"Severity: {vuln.get('severity', 'Unknown').upper()}", 0, 1)
+            pdf.cell(0, 6, f"Tool: {vuln.get('tool', 'Unknown').upper()}", 0, 1)
             
-            # Add AI analysis if available
-            if 'ai_analysis' in vuln and isinstance(vuln['ai_analysis'], list) and vuln['ai_analysis']:
+            # تفاصيل إضافية إذا كانت متاحة
+            if 'details' in vuln:
+                try:
+                    details_obj = json.loads(vuln['details'])
+                    if 'description' in details_obj:
+                        pdf.multi_cell(0, 6, f"Description: {details_obj['description']}")
+                    if 'target' in details_obj:
+                        pdf.cell(0, 6, f"Target: {details_obj['target']}", 0, 1)
+                except:
+                    pass
+            
+            # معلومات تحليل الذكاء الاصطناعي
+            ai_data = None
+            if 'ai_analysis' in vuln and isinstance(vuln['ai_analysis'], list) and len(vuln['ai_analysis']) > 0:
                 ai_data = vuln['ai_analysis'][0]
-                pdf.set_font('Arial', 'I', 10)
-                pdf.cell(0, 6, "AI Analysis:", 0, 1)
+            elif any(key.startswith('ai_') for key in vuln.keys()):
+                ai_data = vuln
+            elif 'vulnerabilities' in vuln and isinstance(vuln['vulnerabilities'], list) and len(vuln['vulnerabilities']) > 0:
+                ai_data = vuln['vulnerabilities'][0]
                 
-                if 'ai_remediation_step' in ai_data:
-                    pdf.multi_cell(0, 6, f"Remediation: {ai_data['ai_remediation_step']}")
+            if ai_data:
+                pdf.set_font('Arial', 'B', 11)
+                pdf.cell(0, 8, "AI Analysis:", 0, 1)
+                pdf.set_font('Arial', '', 10)
+                
+                fields = [
+                    ('Risk Assessment', 'ai_risk_assessment'),
+                    ('Exploitability', 'ai_exploitability'),
+                    ('Attack Scenario', 'ai_attack_scenario'),
+                    ('Impact', 'ai_impact'),
+                    ('Remediation', 'ai_remediation_step')
+                ]
+                
+                for label, key in fields:
+                    if key in ai_data:
+                        pdf.multi_cell(0, 6, f"{label}: {ai_data[key]}")
             
             pdf.ln(5)
         
@@ -733,16 +702,16 @@ def main():
                 logf.write(f"[{datetime.now()}] Warning: No vulnerabilities/findings/alerts found in {rep}.\n")
                 continue
 
-            # Filter out info severity findings and limit the number to analyze
+            # تصفية النتائج وتحديد العدد للتحليل
             vulns = [v for v in vulns if v.get('severity', '').lower() != 'info']
             
-            # Analyze a limited number of vulnerabilities
+            # تحليل عدد محدود من الثغرات
             vulns_to_analyze = vulns[:args.max_vulns_to_analyze]
             logf.write(f"[{datetime.now()}] Analyzing {len(vulns_to_analyze)} out of {len(vulns)} vulnerabilities to improve performance\n")
             
             enhanced_vulns = analyze_vulns(vulns_to_analyze, args.model, logf, ollama_url, headers)
             
-            # Add remaining vulnerabilities without analysis
+            # إضافة باقي الثغرات بدون تحليل
             remaining_vulns = vulns[args.max_vulns_to_analyze:]
             enhanced_vulns.extend(remaining_vulns)
 
@@ -766,7 +735,7 @@ def main():
 
         logf.write(f"[{datetime.now()}] AI analysis complete. Enhanced report saved to {args.output_report}\n")
         
-        # Generate PDF report
+        # إنشاء تقرير PDF
         pdf_output = args.pdf_output or "vulnerability_report.pdf"
         generate_pdf_report(final, pdf_output)
         logf.write(f"[{datetime.now()}] PDF report generated: {pdf_output}\n")
