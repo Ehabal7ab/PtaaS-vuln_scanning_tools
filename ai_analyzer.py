@@ -8,7 +8,6 @@ import logging
 import sys
 from fpdf import FPDF
 
-# تكوين السجلات
 logging.basicConfig(
     level=logging.INFO,
     format='[%(asctime)s] %(levelname)s: %(message)s',
