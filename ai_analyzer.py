@@ -302,7 +302,7 @@ def main():
             print_console_summary(all_summaries[0], all_critical_high_vulns)
         else:
             for summary in all_summaries:
-                print_console_summary(summary, [v for v in all_critical_high_vulns if v.get('tool')])
+                print_console_summary(summary, all_critical_high_vulns)
         
         print(f"\n{Colors.GREEN}✓ Report saved to: {args.output_report}{Colors.RESET}\n")
 
