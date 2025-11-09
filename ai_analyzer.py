@@ -81,7 +81,7 @@ Respond with plain text only, no JSON."""
     
     ai_summary = "Security assessment completed."
     try:
-        response = requests.post(ollama_url, json=data, headers=headers, timeout=60)
+        response = requests.post(ollama_url, json=data, headers=headers, timeout=120)
         response.raise_for_status()
         result = response.json()
         ai_summary = result.get('response', '').strip()
@@ -127,7 +127,7 @@ Respond with JSON only:
         try:
             vuln_name = vuln.get('name', vuln.get('vulnerability', 'Unknown'))
             logf.write(f"[{datetime.now()}] Analyzing vulnerability: {vuln_name}...\n")
-            response = requests.post(ollama_url, json=data, headers=headers, timeout=90)
+            response = requests.post(ollama_url, json=data, headers=headers, timeout=180)
             response.raise_for_status()
             result = response.json()
             ai_response_text = result.get('response', '').strip()
