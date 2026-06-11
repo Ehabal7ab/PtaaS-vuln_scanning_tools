@@ -1,4 +1,4 @@
-# PtaaS Vulnerability Scanning Tools
+# PeakSec Vulnerability Scanning Tools
 
 This repository contains tools for vulnerability scanning and AI-powered analysis.
 
@@ -16,7 +16,6 @@ AI-powered vulnerability analysis tool that focuses on Critical and High severit
 - 🎨 Colored console output for easy reading
 - 📄 Simplified JSON output format
 - ⚡ Faster analysis with simplified AI prompts
-- ❌ No PDF generation (removed for simplicity)
 
 #### Usage
 
@@ -139,27 +138,6 @@ Run the test script to verify the simplified analyzer:
 python test_simplified_analyzer.py
 ```
 
-## Changes from Original
-
-The simplified `ai_analyzer.py` has these key changes:
-
-### Removed Features
-- ❌ PDF generation (removed FPDF dependency)
-- ❌ Detailed vulnerability analysis for Medium/Low severities
-- ❌ Complex multi-section reporting
-- ❌ Table of contents generation
-
-### New Features
-- ✅ Colored console output
-- ✅ Focus on Critical/High vulnerabilities only
-- ✅ Simplified JSON output
-- ✅ Faster AI analysis with shorter prompts
-- ✅ Overall risk assessment
-
-### Performance Improvements
-- Reduced AI calls (only for Critical/High vulnerabilities)
-- Shorter prompts for faster responses
-- No PDF rendering overhead
 
 ## License
 
